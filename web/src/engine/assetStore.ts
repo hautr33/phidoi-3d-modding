@@ -58,6 +58,7 @@ export class AssetStore {
   // Online mode indices
   private packsIndex: PacksIndex | null = null;
   private soundsIndex: PacksIndex | null = null;
+  private iconsIndex: PacksIndex | null = null;
   private modelsMeta: Record<string, ModelMeta> = {};
   private spreffIndex: Record<string, string> = {};
 
@@ -65,19 +66,24 @@ export class AssetStore {
   private localObjFiles = new Map<string, File>(); // "obj:id" | "eff:id" -> File
   private localSpreffMap = new Map<string, Uint8Array>();
   private localSoundMap = new Map<string, Uint8Array>();
+  private localBigItemMap = new Map<string, Uint8Array>();
+  private localItemMap = new Map<string, Uint8Array>();
 
   // Caches & in-flight deduplication
   private blobCache = new Map<string, Uint8Array>();
   private inFlightSlices = new Map<string, Promise<Uint8Array | null>>();
   private texUrlCache = new Map<string, string>();
   private threeTexCache = new Map<string, THREE.Texture>();
+  private iconUrlCache = new Map<string, string | null>();
+  private inFlightIcons = new Map<string, Promise<string | null>>();
   private archiveCache = new Map<string, LoadedArchiveData>();
   private inFlightArchives = new Map<string, Promise<LoadedArchiveData | null>>();
   private fullPackFallback = new Map<string, Uint8Array>();
 
   async initOnline(
     onProgress?: (msg: string) => void,
-    onItemsLoaded?: () => void
+    onItemsLoaded?: () => void,
+    onIconsLoaded?: () => void
   ): Promise<void> {
     this.mode = 'online';
     this.clearRuntimeCaches();
@@ -120,6 +126,15 @@ export class AssetStore {
         }
       })
       .catch(() => {});
+
+    void this.fetchJsonCached<PacksIndex>('icons-index', 'assets/icons-index.json')
+      .then((icoIdx) => {
+        if (this.mode === 'online') {
+          this.iconsIndex = icoIdx;
+          onIconsLoaded?.();
+        }
+      })
+      .catch(() => {});
   }
 
   async initLocalFromFiles(
@@ -131,6 +146,8 @@ export class AssetStore {
     this.localObjFiles.clear();
     this.localSpreffMap.clear();
     this.localSoundMap.clear();
+    this.localBigItemMap.clear();
+    this.localItemMap.clear();
 
     const files = Array.from(fileList);
     let objInfFile: File | null = null;
@@ -139,6 +156,8 @@ export class AssetStore {
     let spreffFile: File | null = null;
     let steffFile: File | null = null;
     let soundDatFile: File | null = null;
+    let bigItemFile: File | null = null;
+    let itemTexFile: File | null = null;
 
     for (const f of files) {
       const rel = (f.webkitRelativePath || f.name).replace(/\\/g, '/').toLowerCase();
@@ -160,6 +179,10 @@ export class AssetStore {
         steffFile = f;
       } else if (base === 'sound.dat') {
         soundDatFile = f;
+      } else if (base === 'bigitem.tex') {
+        bigItemFile = f;
+      } else if (base === 'item.tex') {
+        itemTexFile = f;
       }
     }
 
@@ -185,6 +208,16 @@ export class AssetStore {
     if (soundDatFile) {
       for (const e of parseGameData(await soundDatFile.arrayBuffer())) {
         this.localSoundMap.set(e.name.toLowerCase(), e.data);
+      }
+    }
+    if (bigItemFile) {
+      for (const e of parseGameData(await bigItemFile.arrayBuffer())) {
+        this.localBigItemMap.set(e.name.trim(), e.data);
+      }
+    }
+    if (itemTexFile) {
+      for (const e of parseGameData(await itemTexFile.arrayBuffer())) {
+        this.localItemMap.set(e.name.trim(), e.data);
       }
     }
 
@@ -312,6 +345,11 @@ export class AssetStore {
       URL.revokeObjectURL(u);
     }
     this.texUrlCache.clear();
+    for (const u of this.iconUrlCache.values()) {
+      if (u && u.startsWith('blob:')) URL.revokeObjectURL(u);
+    }
+    this.iconUrlCache.clear();
+    this.inFlightIcons.clear();
     for (const t of this.threeTexCache.values()) {
       t.dispose();
     }
@@ -321,6 +359,7 @@ export class AssetStore {
     this.blobCache.clear();
     this.inFlightSlices.clear();
     this.fullPackFallback.clear();
+    this.iconsIndex = null;
   }
 
   private async fetchJson<T>(url: string): Promise<T> {
@@ -410,6 +449,94 @@ export class AssetStore {
       return this.fetchIndexedSlice(this.soundsIndex, stem, `snd:${stem}`);
     }
     return this.localSoundMap.get(stem) ?? null;
+  }
+
+  private getLocalIconBytes(catalogId: string): Uint8Array | null {
+    const cands = [catalogId];
+    if (catalogId.startsWith('12') || catalogId.startsWith('01')) {
+      cands.push('08' + catalogId.slice(2));
+    }
+    const linked = this.itemsById[catalogId];
+    if (linked) {
+      for (const it of linked) {
+        cands.push(String(it.id).padStart(8, '0'));
+      }
+    }
+    for (const k of cands) {
+      const hit = this.localBigItemMap.get(k);
+      if (hit) return hit;
+    }
+    for (const k of cands) {
+      const hit = this.localItemMap.get(k);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  hasIcon(catalogId: string): boolean {
+    if (this.mode === 'online') {
+      return Boolean(this.iconsIndex?.entries[catalogId]);
+    }
+    return this.getLocalIconBytes(catalogId) !== null;
+  }
+
+  loadIconUrl(catalogId: string): Promise<string | null> {
+    if (this.iconUrlCache.has(catalogId)) {
+      return Promise.resolve(this.iconUrlCache.get(catalogId) ?? null);
+    }
+    const pending = this.inFlightIcons.get(catalogId);
+    if (pending) return pending;
+
+    const task = (async (): Promise<string | null> => {
+      try {
+        if (this.mode === 'online') {
+          if (!this.iconsIndex) return null;
+          const bytes = await this.fetchIndexedSlice(
+            this.iconsIndex,
+            catalogId,
+            `ico:${catalogId}`
+          );
+          if (!bytes) {
+            this.iconUrlCache.set(catalogId, null);
+            return null;
+          }
+          const url = URL.createObjectURL(
+            new Blob([new Uint8Array(bytes)], { type: 'image/webp' })
+          );
+          this.iconUrlCache.set(catalogId, url);
+          return url;
+        }
+
+        const raw = this.getLocalIconBytes(catalogId);
+        if (!raw) {
+          this.iconUrlCache.set(catalogId, null);
+          return null;
+        }
+        let url: string;
+        if (isTgaData(raw)) {
+          const imgData = decodeTga(raw);
+          const canvas = document.createElement('canvas');
+          canvas.width = imgData.width;
+          canvas.height = imgData.height;
+          canvas.getContext('2d')!.putImageData(imgData, 0, 0);
+          const blob = await new Promise<Blob | null>((resolve) =>
+            canvas.toBlob((b) => resolve(b), 'image/png')
+          );
+          url = blob ? URL.createObjectURL(blob) : canvas.toDataURL('image/png');
+        } else {
+          url = URL.createObjectURL(new Blob([new Uint8Array(raw)]));
+        }
+        this.iconUrlCache.set(catalogId, url);
+        return url;
+      } catch {
+        return null;
+      }
+    })().finally(() => {
+      this.inFlightIcons.delete(catalogId);
+    });
+
+    this.inFlightIcons.set(catalogId, task);
+    return task;
   }
 
   async loadSingleObjFile(file: File): Promise<{ stem: string; archive: LoadedArchiveData }> {

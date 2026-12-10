@@ -48,6 +48,7 @@ export function App() {
   const [meshStats, setMeshStats] = useState<XMeshStats | null>(null);
   const [loadingMsg, setLoadingMsg] = useState<string | null>(null);
   const [itemsVersion, setItemsVersion] = useState(0);
+  const [iconsVersion, setIconsVersion] = useState(0);
 
   // BodyCondition & Effects
   const [bodyConditions, setBodyConditions] = useState<BodyConditionInfo[]>([]);
@@ -386,7 +387,8 @@ export function App() {
       try {
         await storeRef.current.initOnline(
           (msg) => setInitStatus(msg),
-          () => setItemsVersion((v) => v + 1)
+          () => setItemsVersion((v) => v + 1),
+          () => setIconsVersion((v) => v + 1)
         );
         if (cancelled) return;
         setStoreMode('online');
@@ -413,6 +415,7 @@ export function App() {
       await storeRef.current.initLocalFromFiles(files, (msg) => setInitStatus(msg));
       setStoreMode('local');
       setCatalog(storeRef.current.catalog);
+      setIconsVersion((v) => v + 1);
       setInitStatus(null);
       pickInitialItem(storeRef.current.catalog);
     } catch (err) {
@@ -425,7 +428,8 @@ export function App() {
       setInitStatus('Đang chuyển về Online CDN...');
       await storeRef.current.initOnline(
         (msg) => setInitStatus(msg),
-        () => setItemsVersion((v) => v + 1)
+        () => setItemsVersion((v) => v + 1),
+        () => setIconsVersion((v) => v + 1)
       );
       setStoreMode('online');
       setCatalog(storeRef.current.catalog);
@@ -959,6 +963,8 @@ export function App() {
             catalog={catalog}
             selectedId={selected?.id ?? null}
             onSelect={(e) => void selectCatalogEntry(e)}
+            store={storeRef.current}
+            iconsVersion={iconsVersion}
           />
 
           <Viewport3D

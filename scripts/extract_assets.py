@@ -351,11 +351,84 @@ def main():
     parser.add_argument("--unpack-raw", default=None, help="Optional dir to dump raw PNG textures")
     parser.add_argument("--only-objectinfo", action="store_true", help="Only regenerate objectinfo.json without touching packs")
     parser.add_argument("--only-sounds", action="store_true", help="Only pack Res-snd/sound.dat into sound-*.pak + sounds-index.json")
+    parser.add_argument("--only-icons", action="store_true", help="Only pack matched icons from bigitem.tex/item.tex into icons-*.pak + icons-index.json")
     args = parser.parse_args()
 
     game_dir = Path(args.game_dir)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    if args.only_icons:
+        catalog_path = out_dir / "catalog.json"
+        items_path = out_dir / "items-by-id.json"
+        if not catalog_path.exists():
+            raise FileNotFoundError(f"Missing {catalog_path}")
+        catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+        items_by_id = (
+            json.loads(items_path.read_text(encoding="utf-8"))
+            if items_path.exists()
+            else {}
+        )
+        big_map = {}
+        big_path = game_dir / "Res-tex" / "bigitem.tex"
+        if big_path.exists():
+            big_map = {n.strip(): d for n, _, d in iter_gamedata(big_path)}
+        small_map = {}
+        small_path = game_dir / "Res-tex" / "item.tex"
+        if small_path.exists():
+            small_map = {n.strip(): d for n, _, d in iter_gamedata(small_path)}
+
+        print(f"Packing pre-rendered icons (bigitem={len(big_map)}, item={len(small_map)})...")
+        icon_packer = PackWriter(out_dir / "packs", max_shard_bytes=35 * 1024 * 1024, prefix="icons")
+        cid_to_srckey: dict[str, str] = {}
+        converted = 0
+        failed = 0
+
+        for e in catalog:
+            cid = e["id"]
+            cands = [cid]
+            if cid.startswith("12") or cid.startswith("01"):
+                cands.append("08" + cid[2:])
+            for it in items_by_id.get(cid, []):
+                cands.append(str(it["id"]).zfill(8))
+
+            matched: tuple[str, str, bytes] | None = None
+            for k in cands:
+                if k in big_map:
+                    matched = ("big", k, big_map[k])
+                    break
+            if not matched:
+                for k in cands:
+                    if k in small_map:
+                        matched = ("small", k, small_map[k])
+                        break
+            if not matched:
+                continue
+
+            src_tag, src_name, payload = matched
+            src_key = f"{src_tag}:{src_name}"
+            if src_key not in icon_packer.entries:
+                res = convert_to_webp(payload)
+                if res is None:
+                    failed += 1
+                    continue
+                webp_bytes, _, _ = res
+                icon_packer.add(src_key, webp_bytes)
+                converted += 1
+            cid_to_srckey[cid] = src_key
+
+        raw_idx = icon_packer.finish()
+        final_entries = {
+            cid: raw_idx["entries"][src_key]
+            for cid, src_key in cid_to_srckey.items()
+            if src_key in raw_idx["entries"]
+        }
+        icons_idx = {"packs": raw_idx["packs"], "entries": final_entries}
+        idx_file = out_dir / "icons-index.json"
+        idx_file.write_text(json.dumps(icons_idx, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        sizes = [(out_dir / "packs" / p).stat().st_size for p in icons_idx["packs"]]
+        print(f"Packed {converted} unique icons for {len(final_entries)} catalog entries (failed={failed}) into {icons_idx['packs']} ({[round(s/1048576, 2) for s in sizes]} MB)")
+        return
 
     if args.only_sounds:
         snd_path = game_dir / "Res-snd" / "sound.dat"
