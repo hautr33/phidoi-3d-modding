@@ -11,6 +11,7 @@ import {
   PacksIndex,
 } from '../types/assets';
 import { GameDataEntry, isXFilePayload, parseGameData } from './atumArchive';
+import { idbGet, idbSet } from './idbCache';
 import { decodeTga, isTgaData } from './tgaCodec';
 
 export type StoreMode = 'online' | 'local';
@@ -63,27 +64,31 @@ export class AssetStore {
   private localObjFiles = new Map<string, File>(); // "obj:id" | "eff:id" -> File
   private localSpreffMap = new Map<string, Uint8Array>();
 
-  // Caches
+  // Caches & in-flight deduplication
   private blobCache = new Map<string, Uint8Array>();
+  private inFlightSlices = new Map<string, Promise<Uint8Array | null>>();
   private texUrlCache = new Map<string, string>();
   private threeTexCache = new Map<string, THREE.Texture>();
   private archiveCache = new Map<string, LoadedArchiveData>();
+  private inFlightArchives = new Map<string, Promise<LoadedArchiveData | null>>();
   private fullPackFallback = new Map<string, Uint8Array>();
 
-  async initOnline(onProgress?: (msg: string) => void): Promise<void> {
+  async initOnline(
+    onProgress?: (msg: string) => void,
+    onItemsLoaded?: () => void
+  ): Promise<void> {
     this.mode = 'online';
     this.clearRuntimeCaches();
 
     onProgress?.('Đang tải danh mục model & hiệu ứng...');
-    const [packsIdx, modelsMeta, spreffIdx, objInfo, effInfo, catalog, itemsById] =
+    const [packsIdx, modelsMeta, spreffIdx, objInfo, effInfo, catalog] =
       await Promise.all([
-        this.fetchJson<PacksIndex>('assets/packs-index.json'),
-        this.fetchJson<Record<string, ModelMeta>>('assets/models-meta.json'),
-        this.fetchJson<Record<string, string>>('assets/spreff-index.json'),
-        this.fetchJson<Record<string, ObjectInfoEntry>>('assets/objectinfo.json'),
-        this.fetchJson<Record<string, EffectInfoEntry>>('assets/effectinfo.json'),
-        this.fetchJson<CatalogEntry[]>('assets/catalog.json'),
-        this.fetchJson<Record<string, LinkedItemMeta[]>>('assets/items-by-id.json'),
+        this.fetchJsonCached<PacksIndex>('packs-index', 'assets/packs-index.json'),
+        this.fetchJsonCached<Record<string, ModelMeta>>('models-meta', 'assets/models-meta.json'),
+        this.fetchJsonCached<Record<string, string>>('spreff-index', 'assets/spreff-index.json'),
+        this.fetchJsonCached<Record<string, ObjectInfoEntry>>('objectinfo', 'assets/objectinfo.json'),
+        this.fetchJsonCached<Record<string, EffectInfoEntry>>('effectinfo', 'assets/effectinfo.json'),
+        this.fetchJsonCached<CatalogEntry[]>('catalog', 'assets/catalog.json'),
       ]);
 
     this.packsIndex = packsIdx;
@@ -92,7 +97,19 @@ export class AssetStore {
     this.objectInfo = objInfo;
     this.effectInfo = effInfo;
     this.catalog = catalog;
-    this.itemsById = itemsById;
+
+    // Lazy-load items-by-id.json in background (non-blocking for startup)
+    void this.fetchJsonCached<Record<string, LinkedItemMeta[]>>(
+      'items-by-id',
+      'assets/items-by-id.json'
+    )
+      .then((itemsById) => {
+        if (this.mode === 'online') {
+          this.itemsById = itemsById;
+          onItemsLoaded?.();
+        }
+      })
+      .catch(() => {});
   }
 
   async initLocalFromFiles(
@@ -281,7 +298,9 @@ export class AssetStore {
     }
     this.threeTexCache.clear();
     this.archiveCache.clear();
+    this.inFlightArchives.clear();
     this.blobCache.clear();
+    this.inFlightSlices.clear();
     this.fullPackFallback.clear();
   }
 
@@ -291,41 +310,66 @@ export class AssetStore {
     return res.json() as Promise<T>;
   }
 
-  private async fetchPackSlice(key: string): Promise<Uint8Array | null> {
+  private async fetchJsonCached<T>(idbKey: string, url: string): Promise<T> {
+    const cached = await idbGet<T>(`v2:${idbKey}`);
+    if (cached !== undefined) return cached;
+    const data = await this.fetchJson<T>(url);
+    void idbSet(`v2:${idbKey}`, data);
+    return data;
+  }
+
+  private fetchPackSlice(key: string): Promise<Uint8Array | null> {
     const cached = this.blobCache.get(key);
-    if (cached) return cached;
-    if (!this.packsIndex) return null;
-    const loc = this.packsIndex.entries[key];
-    if (!loc) return null;
-    const [packIdx, offset, length] = loc;
-    const packName = this.packsIndex.packs[packIdx];
-    if (!packName) return null;
+    if (cached) return Promise.resolve(cached);
 
-    const fullCached = this.fullPackFallback.get(packName);
-    if (fullCached) {
-      const slice = fullCached.slice(offset, offset + length);
+    const pending = this.inFlightSlices.get(key);
+    if (pending) return pending;
+
+    const task = (async (): Promise<Uint8Array | null> => {
+      if (!this.packsIndex) return null;
+      const loc = this.packsIndex.entries[key];
+      if (!loc) return null;
+      const [packIdx, offset, length] = loc;
+      const packName = this.packsIndex.packs[packIdx];
+      if (!packName) return null;
+
+      const idbSlice = await idbGet<Uint8Array>(`blob:${key}`);
+      if (idbSlice && idbSlice.byteLength === length) {
+        this.blobCache.set(key, idbSlice);
+        return idbSlice;
+      }
+
+      const fullCached = this.fullPackFallback.get(packName);
+      if (fullCached) {
+        const slice = fullCached.slice(offset, offset + length);
+        this.blobCache.set(key, slice);
+        return slice;
+      }
+
+      const url = `assets/packs/${packName}`;
+      const res = await fetch(url, {
+        headers: { Range: `bytes=${offset}-${offset + length - 1}` },
+      });
+      if (!res.ok) throw new Error(`Failed to fetch ${key} from ${url}: ${res.status}`);
+      const buf = new Uint8Array(await res.arrayBuffer());
+      let slice: Uint8Array;
+      if (res.status === 206 && buf.byteLength === length) {
+        slice = buf;
+      } else if (buf.byteLength > length && res.status === 200) {
+        this.fullPackFallback.set(packName, buf);
+        slice = buf.slice(offset, offset + length);
+      } else {
+        slice = buf.slice(0, length);
+      }
       this.blobCache.set(key, slice);
+      void idbSet(`blob:${key}`, slice);
       return slice;
-    }
-
-    const url = `assets/packs/${packName}`;
-    const res = await fetch(url, {
-      headers: { Range: `bytes=${offset}-${offset + length - 1}` },
+    })().finally(() => {
+      this.inFlightSlices.delete(key);
     });
-    if (!res.ok) throw new Error(`Failed to fetch ${key} from ${url}: ${res.status}`);
-    const buf = new Uint8Array(await res.arrayBuffer());
-    let slice: Uint8Array;
-    if (res.status === 206 && buf.byteLength === length) {
-      slice = buf;
-    } else if (buf.byteLength > length && res.status === 200) {
-      // Server ignored Range header; cache full pack to avoid re-downloading
-      this.fullPackFallback.set(packName, buf);
-      slice = buf.slice(offset, offset + length);
-    } else {
-      slice = buf.slice(0, length);
-    }
-    this.blobCache.set(key, slice);
-    return slice;
+
+    this.inFlightSlices.set(key, task);
+    return task;
   }
 
   private async decodeImageBytesToTexture(
@@ -389,19 +433,39 @@ export class AssetStore {
     return this.localObjFiles.has(modelKey);
   }
 
-  async loadArchive(modelKey: string): Promise<LoadedArchiveData | null> {
+  loadArchive(modelKey: string): Promise<LoadedArchiveData | null> {
     const cached = this.archiveCache.get(modelKey);
-    if (cached) return cached;
+    if (cached) return Promise.resolve(cached);
 
+    const pending = this.inFlightArchives.get(modelKey);
+    if (pending) return pending;
+
+    const task = this._loadArchiveUncached(modelKey).finally(() => {
+      this.inFlightArchives.delete(modelKey);
+    });
+    this.inFlightArchives.set(modelKey, task);
+    return task;
+  }
+
+  prefetchArchive(modelKey: string): void {
+    if (this.archiveCache.has(modelKey) || this.inFlightArchives.has(modelKey)) return;
+    if (!this.hasArchive(modelKey)) return;
+    void this.loadArchive(modelKey).catch(() => {});
+  }
+
+  prefetchSprite(texName: string): void {
+    void this.loadSpriteTexture(texName).catch(() => {});
+  }
+
+  private async _loadArchiveUncached(modelKey: string): Promise<LoadedArchiveData | null> {
     if (this.mode === 'online') {
       const meta = this.modelsMeta[modelKey];
       if (!meta) return null;
 
-      const meshBytes = meta.m ? await this.fetchPackSlice(meta.m) : null;
       const textures: LoadedArchiveData['textures'] = [];
-
-      await Promise.all(
-        meta.tx.map(async (tm) => {
+      const [meshBytes] = await Promise.all([
+        meta.m ? this.fetchPackSlice(meta.m) : Promise.resolve(null),
+        ...meta.tx.map(async (tm) => {
           const webpBytes = await this.fetchPackSlice(`tex:${tm.h}`);
           if (!webpBytes) return;
           const decoded = await this.decodeImageBytesToTexture(`tex:${tm.h}`, webpBytes);
@@ -414,8 +478,8 @@ export class AssetStore {
             url: decoded.url,
             threeTex: decoded.tex,
           });
-        })
-      );
+        }),
+      ]);
 
       // Preserve original order
       const orderMap = new Map(meta.tx.map((t, i) => [t.n, i]));

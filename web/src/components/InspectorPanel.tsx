@@ -179,7 +179,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
                   {effectHandles.length === 0 && (
                     <div className="card" style={{ color: 'var(--text-dim)', fontSize: 12 }}>
-                      Trạng thái <strong>{activeBc.n || activeBc.m}</strong> chỉ kích hoạt animation khung xương ({activeBc.sf}–{activeBc.ef}), không gắn effect riêng.
+                      Trạng thái <strong>{activeBc.n || activeBc.m}</strong> chỉ kích hoạt animation khung xương ({activeBc.sf ?? 0}–{activeBc.ef ?? 0}), không gắn effect riêng.
                     </div>
                   )}
 
@@ -228,7 +228,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                             {blendStr}
                           </span>
                           <span>
-                            Pos: [{h.link.p.map((v) => v.toFixed(1)).join(', ')}]
+                            Pos: [{(h.link.p ?? [0, 0, 0]).map((v) => v.toFixed(1)).join(', ')}]
                           </span>
                           {info?.t === 0 && info.obj && (
                             <span style={{ color: '#7dd3fc' }}>Mesh: {info.obj}</span>

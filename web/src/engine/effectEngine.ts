@@ -8,6 +8,8 @@ import {
 import { AssetStore, LoadedArchiveData } from './assetStore';
 import { buildThreeFromX } from './xParser';
 
+export type EffectMaterial = THREE.MeshStandardMaterial | THREE.MeshBasicMaterial;
+
 export interface ActiveEffectHandle {
   uid: string;
   link: ObjectEffectLink;
@@ -17,6 +19,23 @@ export interface ActiveEffectHandle {
   visible: boolean;
   update: (dt: number, totalTime: number, windDriftSpeed: number) => void;
   dispose: () => void;
+}
+
+export function disposeObject3D(root: THREE.Object3D): void {
+  root.traverse((obj) => {
+    if (
+      obj instanceof THREE.Mesh ||
+      obj instanceof THREE.Points ||
+      obj instanceof THREE.Sprite
+    ) {
+      obj.geometry?.dispose();
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        // Intentionally do NOT dispose m.map because textures are shared & cached by AssetStore
+        m?.dispose();
+      }
+    }
+  });
 }
 
 let cachedGlowTex: THREE.Texture | null = null;
@@ -59,9 +78,11 @@ function clamp01(v: number): number {
 }
 
 function computeEffectOrientation(link: ObjectEffectLink): THREE.Quaternion {
-  const dx = link.tg[0] - link.p[0];
-  const dy = link.tg[1] - link.p[1];
-  const dz = -(link.tg[2] - link.p[2]);
+  const p = link.p ?? [0, 0, 0];
+  const tg = link.tg ?? [0, 0, 1];
+  const dx = tg[0] - p[0];
+  const dy = tg[1] - p[1];
+  const dz = -(tg[2] - p[2]);
   const dir = new THREE.Vector3(dx, dy, dz);
   if (dir.lengthSq() < 1e-6) return new THREE.Quaternion();
   dir.normalize();
@@ -73,33 +94,38 @@ function computeEffectOrientation(link: ObjectEffectLink): THREE.Quaternion {
 export interface LoadedEffectsBundle {
   handles: ActiveEffectHandle[];
   effectTexSlots: TextureSlotInfo[];
-  effectMaterialsBySlot: Map<string, THREE.MeshStandardMaterial[]>;
+  effectMaterialsBySlot: Map<string, EffectMaterial[]>;
   effectArchives: Map<string, LoadedArchiveData>;
 }
 
-export async function buildEffectsForBodyCondition(
+interface SingleEffectResult {
+  handle: ActiveEffectHandle;
+  texSlots: TextureSlotInfo[];
+  materialsBySlot: Map<string, EffectMaterial[]>;
+  archive?: { key: string; data: LoadedArchiveData };
+}
+
+async function buildSingleEffect(
   store: AssetStore,
-  bc: BodyConditionInfo,
-  parentGroup: THREE.Group
-): Promise<LoadedEffectsBundle> {
-  const handles: ActiveEffectHandle[] = [];
-  const effectTexSlots: TextureSlotInfo[] = [];
-  const effectMaterialsBySlot = new Map<string, THREE.MeshStandardMaterial[]>();
-  const effectArchives = new Map<string, LoadedArchiveData>();
+  bcName: string,
+  link: ObjectEffectLink,
+  idx: number
+): Promise<SingleEffectResult> {
+  const effKey = link.n.replace(/\.eff$/i, '').trim();
+  const info = store.effectInfo[effKey] ?? null;
+  const uid = `${bcName}:${idx}:${effKey}`;
+  const effGroup = new THREE.Group();
+  effGroup.name = `eff_${uid}`;
+  const pos = link.p ?? [0, 0, 0];
+  effGroup.position.set(pos[0], pos[1], -pos[2]);
+  effGroup.quaternion.copy(computeEffectOrientation(link));
 
-  for (let idx = 0; idx < bc.e.length; idx++) {
-    const link = bc.e[idx];
-    const effKey = link.n.replace(/\.eff$/i, '').trim();
-    const info = store.effectInfo[effKey] ?? null;
-    const uid = `${bc.n}:${idx}:${effKey}`;
-    const effGroup = new THREE.Group();
-    effGroup.name = `eff_${uid}`;
-    effGroup.position.set(link.p[0], link.p[1], -link.p[2]);
-    effGroup.quaternion.copy(computeEffectOrientation(link));
-    parentGroup.add(effGroup);
+  const texSlots: TextureSlotInfo[] = [];
+  const materialsBySlot = new Map<string, EffectMaterial[]>();
 
-    if (!info) {
-      handles.push({
+  if (!info) {
+    return {
+      handle: {
         uid,
         link,
         info: null,
@@ -108,106 +134,135 @@ export async function buildEffectsForBodyCondition(
         visible: true,
         update: () => {},
         dispose: () => {},
-      });
-      continue;
-    }
+      },
+      texSlots,
+      materialsBySlot,
+    };
+  }
 
-    if (info.t === 0) {
-      // ObjectAni: 3D effect mesh (missile body, aura shell, explosion sphere, laser beam)
-      const stem = info.obj.replace(/\.obj$/i, '').trim();
-      const mkey = store.hasArchive(`eff:${stem}`)
-        ? `eff:${stem}`
-        : store.hasArchive(`obj:${stem}`)
-        ? `obj:${stem}`
-        : null;
+  if (info.t === 0) {
+    // ObjectAni: 3D effect mesh (missile body, aura shell, explosion sphere, laser beam)
+    const stem = info.obj.replace(/\.obj$/i, '').trim();
+    const mkey = store.hasArchive(`eff:${stem}`)
+      ? `eff:${stem}`
+      : store.hasArchive(`obj:${stem}`)
+      ? `obj:${stem}`
+      : null;
 
-      let mixer: THREE.AnimationMixer | null = null;
-      const matsToAnimate: THREE.MeshStandardMaterial[] = [];
-      const blendCfg = getBlending(info.db, info.ab);
-      const baseColor = new THREE.Color(
-        clamp01(info.c[0]),
-        clamp01(info.c[1]),
-        clamp01(info.c[2])
-      );
-      const baseAlpha = clamp01(info.c[3]);
+    let mixer: THREE.AnimationMixer | null = null;
+    let archiveOut: SingleEffectResult['archive'];
+    const matsToAnimate: EffectMaterial[] = [];
+    const blendCfg = getBlending(info.db, info.ab);
+    const baseColor = new THREE.Color(
+      clamp01(info.c[0]),
+      clamp01(info.c[1]),
+      clamp01(info.c[2])
+    );
+    const baseAlpha = clamp01(info.c[3]);
+    const isAdditive = info.db === 2;
 
-      if (mkey) {
-        const archive = await store.loadArchive(mkey);
-        if (archive?.meshBytes) {
-          effectArchives.set(mkey, archive);
-          const texMap = new Map(archive.textures.map((t) => [t.name, t.threeTex]));
-          const parsed = buildThreeFromX(
-            archive.meshBytes,
-            archive.textures.map((t) => t.name),
-            (n) => texMap.get(n) ?? null
-          );
+    if (mkey) {
+      const archive = await store.loadArchive(mkey);
+      if (archive?.meshBytes) {
+        archiveOut = { key: mkey, data: archive };
+        const texMap = new Map(archive.textures.map((t) => [t.name, t.threeTex]));
+        const parsed = buildThreeFromX(
+          archive.meshBytes,
+          archive.textures.map((t) => t.name),
+          (n) => texMap.get(n) ?? null
+        );
 
-          const sc = Math.abs(info.sc) > 0.001 && Math.abs(info.sc) < 200 ? info.sc : 1;
-          parsed.group.scale.setScalar(sc);
+        const sc = Math.abs(info.sc) > 0.001 && Math.abs(info.sc) < 200 ? info.sc : 1;
+        parsed.group.scale.setScalar(sc);
 
-          parsed.group.traverse((obj) => {
-            if (obj instanceof THREE.Mesh) {
-              const arr = Array.isArray(obj.material) ? obj.material : [obj.material];
-              for (const m of arr) {
-                if (m instanceof THREE.MeshStandardMaterial) {
-                  m.blending = blendCfg.blending;
-                  m.transparent = blendCfg.transparent || baseAlpha < 0.99;
-                  m.depthWrite = blendCfg.depthWrite;
-                  m.opacity = baseAlpha > 0.05 ? baseAlpha : 1;
-                  if (info.db === 2) {
-                    // Additive glow mesh: use color tint strongly so glow looks luminous!
-                    m.color.copy(baseColor);
-                    m.emissive.copy(baseColor);
-                    m.emissiveIntensity = 0.85;
-                  } else {
-                    m.color.copy(baseColor);
-                  }
-                  m.needsUpdate = true;
-                  matsToAnimate.push(m);
-                }
-              }
-            }
-          });
+        const replacedMap = new Map<THREE.Material, EffectMaterial>();
 
-          // Expose texture slots for Skin Modding
-          for (const t of archive.textures) {
-            const slotKey = `${mkey}:${t.name}`;
-            const mats = parsed.textureMaterials.get(t.name) || [];
-            if (mats.length > 0) {
-              effectMaterialsBySlot.set(slotKey, [
-                ...(effectMaterialsBySlot.get(slotKey) || []),
-                ...mats,
-              ]);
-            }
-            if (!effectTexSlots.some((s) => s.slotKey === slotKey)) {
-              effectTexSlots.push({
-                slotKey,
-                sourceModelKey: mkey,
-                entryName: t.name,
-                entryType: t.type,
-                materialName: `${stem} (Effect)`,
-                width: t.width,
-                height: t.height,
-                isEffectMesh: true,
-                isModded: false,
-                previewUrl: t.url,
-                originalUrl: t.url,
-                uvTriangles: parsed.uvByTexture.get(t.name) ?? null,
+        parsed.group.traverse((obj) => {
+          if (!(obj instanceof THREE.Mesh)) return;
+          const origArr = Array.isArray(obj.material) ? obj.material : [obj.material];
+          const nextArr: EffectMaterial[] = [];
+
+          for (const m of origArr) {
+            if (!(m instanceof THREE.MeshStandardMaterial)) continue;
+
+            if (isAdditive) {
+              // Additive glow (D3DBLEND_ONE): use unlit MeshBasicMaterial so black RGB pixels
+              // add (0,0,0) and stay transparent instead of solid flat emissive white rectangles.
+              const basic = new THREE.MeshBasicMaterial({
+                name: m.name,
+                map: m.map,
+                color: baseColor,
+                transparent: true,
+                opacity: baseAlpha > 0.05 ? baseAlpha : 1,
+                blending: THREE.AdditiveBlending,
+                depthWrite: false,
+                side: THREE.DoubleSide,
               });
+              basic.userData = { ...m.userData };
+              replacedMap.set(m, basic);
+              nextArr.push(basic);
+              matsToAnimate.push(basic);
+              m.dispose();
+            } else {
+              m.blending = blendCfg.blending;
+              m.transparent = blendCfg.transparent || baseAlpha < 0.99;
+              m.depthWrite = blendCfg.depthWrite;
+              m.opacity = baseAlpha > 0.05 ? baseAlpha : 1;
+              m.color.copy(baseColor);
+              m.emissive.setRGB(0, 0, 0);
+              m.emissiveIntensity = 0;
+              m.needsUpdate = true;
+              replacedMap.set(m, m);
+              nextArr.push(m);
+              matsToAnimate.push(m);
             }
           }
 
-          effGroup.add(parsed.group);
-          if (parsed.clips.length > 0) {
-            mixer = new THREE.AnimationMixer(parsed.group);
-            const act = mixer.clipAction(parsed.clips[0]);
-            act.play();
+          if (nextArr.length > 0) {
+            obj.material = Array.isArray(obj.material) ? nextArr : nextArr[0];
           }
+        });
+
+        // Expose texture slots for Skin Modding
+        for (const t of archive.textures) {
+          const slotKey = `${mkey}:${t.name}`;
+          const origMats = parsed.textureMaterials.get(t.name) || [];
+          const mappedMats = origMats
+            .map((om) => replacedMap.get(om) ?? om)
+            .filter((x): x is EffectMaterial => Boolean(x));
+          if (mappedMats.length > 0) {
+            materialsBySlot.set(slotKey, [
+              ...(materialsBySlot.get(slotKey) || []),
+              ...mappedMats,
+            ]);
+          }
+          texSlots.push({
+            slotKey,
+            sourceModelKey: mkey,
+            entryName: t.name,
+            entryType: t.type,
+            materialName: `${stem} (Effect)`,
+            width: t.width,
+            height: t.height,
+            isEffectMesh: true,
+            isModded: false,
+            previewUrl: t.url,
+            originalUrl: t.url,
+            uvTriangles: parsed.uvByTexture.get(t.name) ?? null,
+          });
+        }
+
+        effGroup.add(parsed.group);
+        if (parsed.clips.length > 0) {
+          mixer = new THREE.AnimationMixer(parsed.group);
+          mixer.clipAction(parsed.clips[0]).play();
         }
       }
+    }
 
-      const animSpeed = Math.abs(info.ov) > 0.01 && Math.abs(info.ov) < 100 ? info.ov : 1;
-      handles.push({
+    const animSpeed = Math.abs(info.ov) > 0.01 && Math.abs(info.ov) < 100 ? info.ov : 1;
+    return {
+      handle: {
         uid,
         link,
         info,
@@ -223,7 +278,6 @@ export async function buildEffectsForBodyCondition(
               }
             }
           }
-          // Subtle color pulse if colorStep is active
           if (info.ct > 0 && (info.cs[0] !== 0 || info.cs[3] !== 0)) {
             const cycle = (totalTime % Math.max(info.ct * 10, 1.2)) / Math.max(info.ct * 10, 1.2);
             const pulse = 0.75 + 0.25 * Math.sin(cycle * Math.PI * 2);
@@ -234,27 +288,35 @@ export async function buildEffectsForBodyCondition(
         },
         dispose: () => {
           mixer?.stopAllAction();
+          disposeObject3D(effGroup);
         },
-      });
-    } else if (info.t === 1) {
-      // SpriteAni
-      const tex = (await store.loadSpriteTexture(info.tx)) ?? getFallbackGlowTexture();
-      const blendCfg = getBlending(info.db, info.ab);
-      const col = new THREE.Color(clamp01(info.c[0]), clamp01(info.c[1]), clamp01(info.c[2]));
-      const mat = new THREE.SpriteMaterial({
-        map: tex,
-        color: col,
-        transparent: true,
-        opacity: clamp01(info.c[3]) || 0.9,
-        blending: blendCfg.blending,
-        depthWrite: false,
-      });
-      const sprite = new THREE.Sprite(mat);
-      const sz = Math.max(0.5, Math.min(40, info.sz > 0 ? info.sz : 3));
-      sprite.scale.set(sz, sz, 1);
-      effGroup.add(sprite);
+      },
+      texSlots,
+      materialsBySlot,
+      archive: archiveOut,
+    };
+  }
 
-      handles.push({
+  if (info.t === 1) {
+    // SpriteAni
+    const tex = (await store.loadSpriteTexture(info.tx)) ?? getFallbackGlowTexture();
+    const blendCfg = getBlending(info.db, info.ab);
+    const col = new THREE.Color(clamp01(info.c[0]), clamp01(info.c[1]), clamp01(info.c[2]));
+    const mat = new THREE.SpriteMaterial({
+      map: tex,
+      color: col,
+      transparent: true,
+      opacity: clamp01(info.c[3]) || 0.9,
+      blending: blendCfg.blending,
+      depthWrite: false,
+    });
+    const sprite = new THREE.Sprite(mat);
+    const sz = Math.max(0.5, Math.min(40, info.sz > 0 ? info.sz : 3));
+    sprite.scale.set(sz, sz, 1);
+    effGroup.add(sprite);
+
+    return {
+      handle: {
         uid,
         link,
         info,
@@ -270,72 +332,78 @@ export async function buildEffectsForBodyCondition(
         dispose: () => {
           mat.dispose();
         },
-      });
-    } else if (info.t === 2) {
-      // ParticleSystem
-      const texName = info.tx[0] || '';
-      const tex = (texName ? await store.loadSpriteTexture(texName) : null) ?? getFallbackGlowTexture();
-      const blendCfg = getBlending(info.db, 1);
-      const maxParticles = Math.max(12, Math.min(180, info.cnt * 4));
-      const positions = new Float32Array(maxParticles * 3);
-      const colors = new Float32Array(maxParticles * 3);
+      },
+      texSlots,
+      materialsBySlot,
+    };
+  }
 
-      interface PState {
-        x: number; y: number; z: number;
-        vx: number; vy: number; vz: number;
-        age: number; life: number;
-      }
-      const pStates: PState[] = [];
-      const baseLife = Math.max(0.35, Math.min(3.0, info.pl > 0 ? info.pl : 0.9));
-      const speed = Math.max(0.5, Math.min(35, Math.abs(info.vl) > 0.05 ? info.vl : 6));
-      const spread = Math.max(0.1, Math.min(10, Math.abs(info.ar) > 0.01 ? info.ar : 1.5));
+  if (info.t === 2) {
+    // ParticleSystem
+    const texName = info.tx[0] || '';
+    const tex = (texName ? await store.loadSpriteTexture(texName) : null) ?? getFallbackGlowTexture();
+    const blendCfg = getBlending(info.db, 1);
+    const maxParticles = Math.max(12, Math.min(180, info.cnt * 4));
+    const positions = new Float32Array(maxParticles * 3);
+    const colors = new Float32Array(maxParticles * 3);
 
-      const respawn = (p: PState, initialPhase = false) => {
-        const theta = Math.random() * Math.PI * 2;
-        const phi = Math.acos(2 * Math.random() - 1);
-        const r = Math.random() * spread * 0.4;
-        p.x = r * Math.sin(phi) * Math.cos(theta);
-        p.y = r * Math.sin(phi) * Math.sin(theta);
-        p.z = r * Math.cos(phi);
-        p.vx = Math.sin(phi) * Math.cos(theta) * speed * (0.4 + Math.random() * 0.7);
-        p.vy = Math.sin(phi) * Math.sin(theta) * speed * (0.4 + Math.random() * 0.7);
-        p.vz = Math.cos(phi) * speed * (0.4 + Math.random() * 0.7);
-        p.life = baseLife * (0.6 + Math.random() * 0.7);
-        p.age = initialPhase ? Math.random() * p.life : 0;
-      };
+    interface PState {
+      x: number; y: number; z: number;
+      vx: number; vy: number; vz: number;
+      age: number; life: number;
+    }
+    const pStates: PState[] = [];
+    const baseLife = Math.max(0.35, Math.min(3.0, info.pl > 0 ? info.pl : 0.9));
+    const speed = Math.max(0.5, Math.min(35, Math.abs(info.vl) > 0.05 ? info.vl : 6));
+    const spread = Math.max(0.1, Math.min(10, Math.abs(info.ar) > 0.01 ? info.ar : 1.5));
 
-      for (let i = 0; i < maxParticles; i++) {
-        const ps: PState = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, age: 0, life: 1 };
-        respawn(ps, true);
-        pStates.push(ps);
-      }
+    const respawn = (p: PState, initialPhase = false) => {
+      const theta = Math.random() * Math.PI * 2;
+      const phi = Math.acos(2 * Math.random() - 1);
+      const r = Math.random() * spread * 0.4;
+      p.x = r * Math.sin(phi) * Math.cos(theta);
+      p.y = r * Math.sin(phi) * Math.sin(theta);
+      p.z = r * Math.cos(phi);
+      p.vx = Math.sin(phi) * Math.cos(theta) * speed * (0.4 + Math.random() * 0.7);
+      p.vy = Math.sin(phi) * Math.sin(theta) * speed * (0.4 + Math.random() * 0.7);
+      p.vz = Math.cos(phi) * speed * (0.4 + Math.random() * 0.7);
+      p.life = baseLife * (0.6 + Math.random() * 0.7);
+      p.age = initialPhase ? Math.random() * p.life : 0;
+    };
 
-      const geom = new THREE.BufferGeometry();
-      geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-      geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    for (let i = 0; i < maxParticles; i++) {
+      const ps: PState = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, age: 0, life: 1 };
+      respawn(ps, true);
+      pStates.push(ps);
+    }
 
-      const pSize = Math.max(0.6, Math.min(24, info.sz > 0.05 ? info.sz * 1.4 : 2.2));
-      const mat = new THREE.PointsMaterial({
-        size: pSize,
-        map: tex,
-        vertexColors: true,
-        transparent: true,
-        opacity: 0.92,
-        blending: blendCfg.blending,
-        depthWrite: false,
-        sizeAttenuation: true,
-      });
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
 
-      const points = new THREE.Points(geom, mat);
-      points.frustumCulled = false;
-      effGroup.add(points);
+    const pSize = Math.max(0.6, Math.min(24, info.sz > 0.05 ? info.sz * 1.4 : 2.2));
+    const mat = new THREE.PointsMaterial({
+      size: pSize,
+      map: tex,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.92,
+      blending: blendCfg.blending,
+      depthWrite: false,
+      sizeAttenuation: true,
+    });
 
-      const r0 = clamp01(info.c[0]);
-      const g0 = clamp01(info.c[1]);
-      const b0 = clamp01(info.c[2]);
-      const grav = Math.max(-20, Math.min(20, info.gr));
+    const points = new THREE.Points(geom, mat);
+    points.frustumCulled = false;
+    effGroup.add(points);
 
-      handles.push({
+    const r0 = clamp01(info.c[0]);
+    const g0 = clamp01(info.c[1]);
+    const b0 = clamp01(info.c[2]);
+    const grav = Math.max(-20, Math.min(20, info.gr));
+
+    return {
+      handle: {
         uid,
         link,
         info,
@@ -368,117 +436,153 @@ export async function buildEffectsForBodyCondition(
           geom.dispose();
           mat.dispose();
         },
-      });
-    } else if (info.t === 3) {
-      // TraceAni: Crossed ribbon trail
-      const texName = info.tx[0] || '';
-      const tex = (texName ? await store.loadSpriteTexture(texName) : null) ?? getFallbackGlowTexture();
-      const blendCfg = getBlending(info.db, info.ab);
-      const segs = Math.max(6, Math.min(32, info.nt > 1 ? info.nt : 12));
-      const halfSize = Math.max(0.15, Math.min(8, info.hs > 0 ? info.hs : 0.6));
-      const nCross = Math.max(1, Math.min(3, info.nc || 2));
+      },
+      texSlots,
+      materialsBySlot,
+    };
+  }
 
-      const history: THREE.Vector3[] = [];
-      for (let i = 0; i < segs; i++) {
-        history.push(new THREE.Vector3(0, 0, i * halfSize * 1.4));
+  // info.t === 3: TraceAni: Crossed ribbon trail
+  const texName = info.tx[0] || '';
+  const tex = (texName ? await store.loadSpriteTexture(texName) : null) ?? getFallbackGlowTexture();
+  const blendCfg = getBlending(info.db, info.ab);
+  const segs = Math.max(6, Math.min(32, info.nt > 1 ? info.nt : 12));
+  const halfSize = Math.max(0.15, Math.min(8, info.hs > 0 ? info.hs : 0.6));
+  const nCross = Math.max(1, Math.min(3, info.nc || 2));
+
+  const history: THREE.Vector3[] = [];
+  for (let i = 0; i < segs; i++) {
+    history.push(new THREE.Vector3(0, 0, i * halfSize * 1.4));
+  }
+
+  const vertsPerRibbon = segs * 2;
+  const totalVerts = vertsPerRibbon * nCross;
+  const positions = new Float32Array(totalVerts * 3);
+  const uvs = new Float32Array(totalVerts * 2);
+  const indices: number[] = [];
+
+  for (let c = 0; c < nCross; c++) {
+    const vBase = c * vertsPerRibbon;
+    for (let s = 0; s < segs; s++) {
+      const u = s / (segs - 1);
+      uvs[(vBase + s * 2) * 2] = u;
+      uvs[(vBase + s * 2) * 2 + 1] = 0;
+      uvs[(vBase + s * 2 + 1) * 2] = u;
+      uvs[(vBase + s * 2 + 1) * 2 + 1] = 1;
+      if (s < segs - 1) {
+        const a = vBase + s * 2;
+        const b = a + 1;
+        const d = a + 2;
+        const e = a + 3;
+        indices.push(a, b, d, b, e, d);
       }
+    }
+  }
 
-      const vertsPerRibbon = segs * 2;
-      const indicesPerRibbon = (segs - 1) * 6;
-      const totalVerts = vertsPerRibbon * nCross;
-      const positions = new Float32Array(totalVerts * 3);
-      const uvs = new Float32Array(totalVerts * 2);
-      const indices: number[] = [];
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geom.setIndex(indices);
 
-      for (let c = 0; c < nCross; c++) {
-        const vBase = c * vertsPerRibbon;
-        for (let s = 0; s < segs; s++) {
-          const u = s / (segs - 1);
-          uvs[(vBase + s * 2) * 2] = u;
-          uvs[(vBase + s * 2) * 2 + 1] = 0;
-          uvs[(vBase + s * 2 + 1) * 2] = u;
-          uvs[(vBase + s * 2 + 1) * 2 + 1] = 1;
-          if (s < segs - 1) {
-            const a = vBase + s * 2;
-            const b = a + 1;
-            const d = a + 2;
-            const e = a + 3;
-            indices.push(a, b, d, b, e, d);
+  const mat = new THREE.MeshBasicMaterial({
+    map: tex,
+    color: new THREE.Color(1, 1, 1),
+    transparent: true,
+    opacity: 0.9,
+    side: THREE.DoubleSide,
+    blending: blendCfg.blending,
+    depthWrite: false,
+  });
+
+  const ribbon = new THREE.Mesh(geom, mat);
+  ribbon.frustumCulled = false;
+  effGroup.add(ribbon);
+
+  const worldPosNow = new THREE.Vector3();
+  const prevWorldPos = new THREE.Vector3();
+  let hasPrev = false;
+
+  return {
+    handle: {
+      uid,
+      link,
+      info,
+      typeLabel: 'Trace',
+      group: effGroup,
+      visible: true,
+      update: (dt, _totalTime, windDriftSpeed) => {
+        effGroup.getWorldPosition(worldPosNow);
+        if (!hasPrev) {
+          prevWorldPos.copy(worldPosNow);
+          hasPrev = true;
+        }
+        const moveDelta = new THREE.Vector3().subVectors(worldPosNow, prevWorldPos);
+        const invQ = effGroup.getWorldQuaternion(new THREE.Quaternion()).invert();
+        moveDelta.applyQuaternion(invQ);
+        prevWorldPos.copy(worldPosNow);
+
+        const drift = windDriftSpeed * dt;
+        for (let i = segs - 1; i >= 1; i--) {
+          history[i].copy(history[i - 1]).sub(moveDelta);
+          history[i].z += drift;
+        }
+        history[0].set(0, 0, 0);
+
+        const posAttr = geom.getAttribute('position') as THREE.BufferAttribute;
+        for (let c = 0; c < nCross; c++) {
+          const angle = (c * Math.PI) / nCross;
+          const ox = Math.cos(angle) * halfSize;
+          const oy = Math.sin(angle) * halfSize;
+          const vBase = c * vertsPerRibbon;
+          for (let s = 0; s < segs; s++) {
+            const taper = 1 - (s / segs) * 0.65;
+            const pt = history[s];
+            posAttr.setXYZ(vBase + s * 2, pt.x - ox * taper, pt.y - oy * taper, pt.z);
+            posAttr.setXYZ(vBase + s * 2 + 1, pt.x + ox * taper, pt.y + oy * taper, pt.z);
           }
         }
-        void indicesPerRibbon;
+        posAttr.needsUpdate = true;
+      },
+      dispose: () => {
+        geom.dispose();
+        mat.dispose();
+      },
+    },
+    texSlots,
+    materialsBySlot,
+  };
+}
+
+export async function buildEffectsForBodyCondition(
+  store: AssetStore,
+  bc: BodyConditionInfo,
+  parentGroup: THREE.Group
+): Promise<LoadedEffectsBundle> {
+  const results = await Promise.all(
+    bc.e.map((link, idx) => buildSingleEffect(store, bc.n, link, idx))
+  );
+
+  const handles: ActiveEffectHandle[] = [];
+  const effectTexSlots: TextureSlotInfo[] = [];
+  const effectMaterialsBySlot = new Map<string, EffectMaterial[]>();
+  const effectArchives = new Map<string, LoadedArchiveData>();
+
+  for (const r of results) {
+    parentGroup.add(r.handle.group);
+    handles.push(r.handle);
+    if (r.archive) {
+      effectArchives.set(r.archive.key, r.archive.data);
+    }
+    for (const [slotKey, mats] of r.materialsBySlot) {
+      effectMaterialsBySlot.set(slotKey, [
+        ...(effectMaterialsBySlot.get(slotKey) || []),
+        ...mats,
+      ]);
+    }
+    for (const slot of r.texSlots) {
+      if (!effectTexSlots.some((s) => s.slotKey === slot.slotKey)) {
+        effectTexSlots.push(slot);
       }
-
-      const geom = new THREE.BufferGeometry();
-      geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-      geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-      geom.setIndex(indices);
-
-      const mat = new THREE.MeshBasicMaterial({
-        map: tex,
-        color: new THREE.Color(1, 1, 1),
-        transparent: true,
-        opacity: 0.9,
-        side: THREE.DoubleSide,
-        blending: blendCfg.blending,
-        depthWrite: false,
-      });
-
-      const ribbon = new THREE.Mesh(geom, mat);
-      ribbon.frustumCulled = false;
-      effGroup.add(ribbon);
-
-      const worldPosNow = new THREE.Vector3();
-      const prevWorldPos = new THREE.Vector3();
-      let hasPrev = false;
-
-      handles.push({
-        uid,
-        link,
-        info,
-        typeLabel: 'Trace',
-        group: effGroup,
-        visible: true,
-        update: (dt, _totalTime, windDriftSpeed) => {
-          effGroup.getWorldPosition(worldPosNow);
-          if (!hasPrev) {
-            prevWorldPos.copy(worldPosNow);
-            hasPrev = true;
-          }
-          // Shift history relative to current emitter movement + wind drift
-          const moveDelta = new THREE.Vector3().subVectors(worldPosNow, prevWorldPos);
-          // Convert world delta into effGroup local space approximately
-          const invQ = effGroup.getWorldQuaternion(new THREE.Quaternion()).invert();
-          moveDelta.applyQuaternion(invQ);
-          prevWorldPos.copy(worldPosNow);
-
-          const drift = windDriftSpeed * dt;
-          for (let i = segs - 1; i >= 1; i--) {
-            history[i].copy(history[i - 1]).sub(moveDelta);
-            history[i].z += drift;
-          }
-          history[0].set(0, 0, 0);
-
-          const posAttr = geom.getAttribute('position') as THREE.BufferAttribute;
-          for (let c = 0; c < nCross; c++) {
-            const angle = (c * Math.PI) / nCross;
-            const ox = Math.cos(angle) * halfSize;
-            const oy = Math.sin(angle) * halfSize;
-            const vBase = c * vertsPerRibbon;
-            for (let s = 0; s < segs; s++) {
-              const taper = 1 - (s / segs) * 0.65;
-              const pt = history[s];
-              posAttr.setXYZ(vBase + s * 2, pt.x - ox * taper, pt.y - oy * taper, pt.z);
-              posAttr.setXYZ(vBase + s * 2 + 1, pt.x + ox * taper, pt.y + oy * taper, pt.z);
-            }
-          }
-          posAttr.needsUpdate = true;
-        },
-        dispose: () => {
-          geom.dispose();
-          mat.dispose();
-        },
-      });
     }
   }
 

@@ -5,6 +5,8 @@ import { AssetStore, LoadedArchiveData, StoreMode } from './engine/assetStore';
 import {
   ActiveEffectHandle,
   buildEffectsForBodyCondition,
+  disposeObject3D,
+  EffectMaterial,
 } from './engine/effectEngine';
 import {
   applyColorFilterToUrl,
@@ -43,6 +45,7 @@ export function App() {
   const [mainClipDuration, setMainClipDuration] = useState<number>(0);
   const [meshStats, setMeshStats] = useState<XMeshStats | null>(null);
   const [loadingMsg, setLoadingMsg] = useState<string | null>(null);
+  const [itemsVersion, setItemsVersion] = useState(0);
 
   // BodyCondition & Effects
   const [bodyConditions, setBodyConditions] = useState<BodyConditionInfo[]>([]);
@@ -58,12 +61,20 @@ export function App() {
   const [textureSlots, setTextureSlots] = useState<TextureSlotInfo[]>([]);
   const mainArchiveRef = useRef<LoadedArchiveData | null>(null);
   const allArchivesRef = useRef<Map<string, LoadedArchiveData>>(new Map());
-  const matsBySlotRef = useRef<Map<string, THREE.MeshStandardMaterial[]>>(new Map());
+  const matsBySlotRef = useRef<Map<string, EffectMaterial[]>>(new Map());
   const moddedCanvasesRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
   const mainTexSlotsRef = useRef<TextureSlotInfo[]>([]);
-  const mainMatsBySlotRef = useRef<Map<string, THREE.MeshStandardMaterial[]>>(new Map());
+  const mainMatsBySlotRef = useRef<Map<string, EffectMaterial[]>>(new Map());
+  const modelGroupRef = useRef<THREE.Group | null>(null);
   const loadSeqRef = useRef(0);
   const effectHandlesRef = useRef<ActiveEffectHandle[]>([]);
+
+  const disposeCurrentModel = () => {
+    if (modelGroupRef.current) {
+      disposeObject3D(modelGroupRef.current);
+      modelGroupRef.current = null;
+    }
+  };
 
   const disposeCurrentEffects = () => {
     for (const h of effectHandlesRef.current) {
@@ -75,7 +86,7 @@ export function App() {
   const applySavedModsToMaterials = useCallback(
     (
       slots: TextureSlotInfo[],
-      matsBySlot: Map<string, THREE.MeshStandardMaterial[]>
+      matsBySlot: Map<string, EffectMaterial[]>
     ): TextureSlotInfo[] => {
       return slots.map((slot) => {
         const moddedCanvas = moddedCanvasesRef.current.get(slot.slotKey);
@@ -103,7 +114,7 @@ export function App() {
       const targetBc = bcs[bcIdx];
       let handles: ActiveEffectHandle[] = [];
       let effSlots: TextureSlotInfo[] = [];
-      let effMats = new Map<string, THREE.MeshStandardMaterial[]>();
+      let effMats = new Map<string, EffectMaterial[]>();
 
       if (targetBc) {
         const bundle = await buildEffectsForBodyCondition(store, targetBc, effRoot);
@@ -148,7 +159,7 @@ export function App() {
       setEffectGroup(effRoot);
 
       // Merge main model + effect mesh texture slots
-      const mergedMats = new Map<string, THREE.MeshStandardMaterial[]>(mainMatsBySlotRef.current);
+      const mergedMats = new Map<string, EffectMaterial[]>(mainMatsBySlotRef.current);
       for (const [k, list] of effMats) {
         mergedMats.set(k, [...(mergedMats.get(k) || []), ...list]);
       }
@@ -242,7 +253,12 @@ export function App() {
         }
       }
 
-      if (seq !== loadSeqRef.current) return;
+      if (seq !== loadSeqRef.current) {
+        if (nextGroup) disposeObject3D(nextGroup);
+        return;
+      }
+      disposeCurrentModel();
+      modelGroupRef.current = nextGroup;
       setModelGroup(nextGroup);
       setMixer(nextMixer);
       setMainAction(nextAction);
@@ -272,6 +288,31 @@ export function App() {
       await loadBodyConditionEffects(bcs, defaultIdx, isEffStandalone ? cleanId : undefined);
       if (seq !== loadSeqRef.current) return;
       setLoadingMsg(null);
+
+      // Prefetch remaining BodyConditions (fire, hit, Booster2..4, etc.) in background
+      if (bcs.length > 1) {
+        const priorityNames = new Set(['fire', 'bullet', 'hit', 'booster1', 'booster2', 'booster3', 'booster4']);
+        const ordered = [
+          ...bcs.map((b, i) => ({ b, i })).filter(({ b, i }) => i !== defaultIdx && priorityNames.has(b.n.toLowerCase())),
+          ...bcs.map((b, i) => ({ b, i })).filter(({ b, i }) => i !== defaultIdx && !priorityNames.has(b.n.toLowerCase())),
+        ];
+        for (const { b } of ordered) {
+          for (const link of b.e) {
+            const effKey = link.n.replace(/\.eff$/i, '').trim();
+            const einfo = store.effectInfo[effKey];
+            if (!einfo) continue;
+            if (einfo.t === 0) {
+              const stem = einfo.obj.replace(/\.obj$/i, '').trim();
+              if (store.hasArchive(`eff:${stem}`)) store.prefetchArchive(`eff:${stem}`);
+              else if (store.hasArchive(`obj:${stem}`)) store.prefetchArchive(`obj:${stem}`);
+            } else if (einfo.t === 1 && einfo.tx) {
+              store.prefetchSprite(einfo.tx);
+            } else if ((einfo.t === 2 || einfo.t === 3) && einfo.tx[0]) {
+              store.prefetchSprite(einfo.tx[0]);
+            }
+          }
+        }
+      }
     },
     [loadBodyConditionEffects]
   );
@@ -296,7 +337,10 @@ export function App() {
     let cancelled = false;
     (async () => {
       try {
-        await storeRef.current.initOnline((msg) => setInitStatus(msg));
+        await storeRef.current.initOnline(
+          (msg) => setInitStatus(msg),
+          () => setItemsVersion((v) => v + 1)
+        );
         if (cancelled) return;
         setStoreMode('online');
         setCatalog(storeRef.current.catalog);
@@ -309,6 +353,7 @@ export function App() {
     })();
     return () => {
       cancelled = true;
+      disposeCurrentModel();
       disposeCurrentEffects();
     };
   }, [pickInitialItem]);
@@ -330,7 +375,10 @@ export function App() {
   const handleSwitchOnline = async () => {
     try {
       setInitStatus('Đang chuyển về Online CDN...');
-      await storeRef.current.initOnline((msg) => setInitStatus(msg));
+      await storeRef.current.initOnline(
+        (msg) => setInitStatus(msg),
+        () => setItemsVersion((v) => v + 1)
+      );
       setStoreMode('online');
       setCatalog(storeRef.current.catalog);
       setInitStatus(null);
@@ -519,7 +567,8 @@ export function App() {
 
   const animRange = useMemo(() => {
     if (mainClipDuration <= 0 || bodyConditions.length === 0) return null;
-    const isValid = (b?: BodyConditionInfo) => Boolean(b && b.ef > b.sf + 0.01);
+    const isValid = (b?: BodyConditionInfo) =>
+      Boolean(b && (b.ef ?? 0) > (b.sf ?? 0) + 0.01);
     const idleFallbackNames = new Set([
       'booster1',
       'booster2',
@@ -536,14 +585,18 @@ export function App() {
       ? current
       : bodyConditions.find((b) => isValid(b) && idleFallbackNames.has(b.n.toLowerCase()));
     if (!chosen) return null;
-    const start = Math.min(chosen.sf / 30, mainClipDuration);
-    const end = Math.min(chosen.ef / 30, mainClipDuration);
-    const rate = (chosen.fps > 0 ? chosen.fps : 30) / 30;
+    const start = Math.min((chosen.sf ?? 0) / 30, mainClipDuration);
+    const end = Math.min((chosen.ef ?? 0) / 30, mainClipDuration);
+    const fps = chosen.fps ?? 30;
+    const rate = (fps > 0 ? fps : 30) / 30;
     return { start, end, rate };
   }, [bodyConditions, activeBcIndex, mainClipDuration]);
 
   const cleanSelectedId = selected?.id.replace('eff:', '') ?? '';
-  const linkedItems = cleanSelectedId ? storeRef.current.itemsById[cleanSelectedId] || [] : [];
+  const linkedItems = useMemo(
+    () => (cleanSelectedId ? storeRef.current.itemsById[cleanSelectedId] || [] : []),
+    [cleanSelectedId, itemsVersion, storeMode]
+  );
 
   return (
     <div className="app-shell">

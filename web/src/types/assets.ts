@@ -43,16 +43,16 @@ export interface ObjectEffectLink {
   t: number;
   /** Effect filename e.g. 06305200.eff */
   n: string;
-  /** Relative offset position [x,y,z] */
-  p: [number, number, number];
-  /** Target direction [x,y,z] */
-  tg: [number, number, number];
-  /** Up vector [x,y,z] */
-  up: [number, number, number];
-  /** Wait time */
-  w: number;
-  /** Use billboard */
-  bb: number;
+  /** Relative offset position [x,y,z] (defaults to [0,0,0]) */
+  p?: [number, number, number];
+  /** Target direction [x,y,z] (defaults to [0,0,1]) */
+  tg?: [number, number, number];
+  /** Up vector [x,y,z] (defaults to [0,1,0]) */
+  up?: [number, number, number];
+  /** Wait time (defaults to 0) */
+  w?: number;
+  /** Use billboard (defaults to 0) */
+  bb?: number;
 }
 
 export interface BodyConditionInfo {
@@ -60,18 +60,19 @@ export interface BodyConditionInfo {
   n: string;
   /** Bitmask hex */
   m: string;
-  /** Start animation frame (float, 160 ticks/frame) */
-  sf: number;
-  /** End animation frame (float, 160 ticks/frame) */
-  ef: number;
-  fps: number;
+  /** Start animation frame (float, 160 ticks/frame; defaults to 0) */
+  sf?: number;
+  /** End animation frame (float, 160 ticks/frame; defaults to 0) */
+  ef?: number;
+  /** Playback FPS (defaults to 30) */
+  fps?: number;
   /** Sound wav filename */
-  s: string;
+  s?: string;
   e: ObjectEffectLink[];
 }
 
 export interface ObjectInfoEntry {
-  f: string;
+  f?: string;
   bc: BodyConditionInfo[];
 }
 

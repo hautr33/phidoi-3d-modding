@@ -510,14 +510,19 @@ function parseMaterialNode(node: XNode): ParsedXMaterial {
   };
 }
 
+const parsedAstCache = new WeakMap<Uint8Array, XNode[]>();
+
 export function buildThreeFromX(
   rawXBytes: Uint8Array,
   archiveTexNames: string[],
   resolveTexture: (entryName: string) => THREE.Texture | null
 ): ParsedXResult {
-  const { mode, body } = decompressXFile(rawXBytes);
-  const roots =
-    mode === 'bin' ? parseBinaryNodes(tokenizeBinary(body)) : parseTextNodes(body);
+  let roots = parsedAstCache.get(rawXBytes);
+  if (!roots) {
+    const { mode, body } = decompressXFile(rawXBytes);
+    roots = mode === 'bin' ? parseBinaryNodes(tokenizeBinary(body)) : parseTextNodes(body);
+    parsedAstCache.set(rawXBytes, roots);
+  }
 
   const rootGroup = new THREE.Group();
   const stats: XMeshStats = {

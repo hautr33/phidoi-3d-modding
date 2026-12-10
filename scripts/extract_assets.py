@@ -109,30 +109,45 @@ def parse_objectinfo(path: Path) -> dict[str, Any]:
                     struct.unpack_from("<14f", p, pos + 24)
                 )
                 use_bb, use_char, _f3, _f4 = struct.unpack_from("<4I", p, pos + 80)
-                effs.append(
-                    {
-                        "t": e_type,
-                        "n": e_name,
-                        "p": [round(px, 4), round(py, 4), round(pz, 4)],
-                        "tg": [round(tx, 4), round(ty, 4), round(tz, 4)],
-                        "up": [round(ux, 4), round(uy, 4), round(uz, 4)],
-                        "w": round(wait_t, 4),
-                        "bb": int(use_bb),
-                    }
-                )
-                pos += 96
-            bcs.append(
-                {
-                    "n": bc_name,
-                    "m": f"0x{bc_mask:x}",
-                    "sf": start_frame,
-                    "ef": end_frame,
-                    "fps": round(float(fps), 3) if math.isfinite(fps) and 0 < fps < 1000 else 30.0,
-                    "s": sound,
-                    "e": effs,
+                ef_obj: dict[str, Any] = {
+                    "t": e_type,
+                    "n": e_name,
                 }
-            )
-        result[obj_id] = {"f": obj_file, "bc": bcs}
+                p_vec = [round(px, 4), round(py, 4), round(pz, 4)]
+                if p_vec != [0.0, 0.0, 0.0]:
+                    ef_obj["p"] = p_vec
+                tg_vec = [round(tx, 4), round(ty, 4), round(tz, 4)]
+                if tg_vec != [0.0, 0.0, 1.0]:
+                    ef_obj["tg"] = tg_vec
+                up_vec = [round(ux, 4), round(uy, 4), round(uz, 4)]
+                if up_vec != [0.0, 1.0, 0.0]:
+                    ef_obj["up"] = up_vec
+                w_val = round(wait_t, 4)
+                if w_val != 0.0:
+                    ef_obj["w"] = w_val
+                if use_bb:
+                    ef_obj["bb"] = int(use_bb)
+                effs.append(ef_obj)
+                pos += 96
+            bc_obj: dict[str, Any] = {
+                "n": bc_name,
+                "m": f"0x{bc_mask:x}",
+                "e": effs,
+            }
+            if start_frame != 0.0:
+                bc_obj["sf"] = start_frame
+            if end_frame != 0.0:
+                bc_obj["ef"] = end_frame
+            fps_val = round(float(fps), 3) if math.isfinite(fps) and 0 < fps < 1000 else 30.0
+            if fps_val != 30.0:
+                bc_obj["fps"] = fps_val
+            if sound:
+                bc_obj["s"] = sound
+            bcs.append(bc_obj)
+        entry_obj: dict[str, Any] = {"bc": bcs}
+        if obj_file:
+            entry_obj["f"] = obj_file
+        result[obj_id] = entry_obj
     return result
 
 
