@@ -18,9 +18,11 @@ import {
   urlToCanvas,
 } from './engine/skinModder';
 import { buildThreeFromX, decompressXFile, XMeshStats } from './engine/xParser';
+import { SoundEngine } from './engine/soundEngine';
 import {
   BodyConditionInfo,
   CatalogEntry,
+  ObjectEffectLink,
   TextureSlotInfo,
 } from './types/assets';
 import { CatalogSidebar } from './components/CatalogSidebar';
@@ -52,6 +54,20 @@ export function App() {
   const [activeBcIndex, setActiveBcIndex] = useState<number>(0);
   const [effectHandles, setEffectHandles] = useState<ActiveEffectHandle[]>([]);
 
+  // Sound
+  const soundEngineRef = useRef(new SoundEngine());
+  const [soundMuted, setSoundMuted] = useState(false);
+
+  // Mounted Weapon on Gear (Weapon_Position)
+  const [mountedWeaponId, setMountedWeaponId] = useState<string | null>(null);
+  const [hardpointMode, setHardpointMode] = useState<'all' | 'missiles' | 'guns'>('all');
+  const [mountedWeaponGroup, setMountedWeaponGroup] = useState<THREE.Group | null>(null);
+  const [mountedWeaponHandles, setMountedWeaponHandles] = useState<ActiveEffectHandle[]>([]);
+  const mountedHandlesRef = useRef<ActiveEffectHandle[]>([]);
+  const [mountedFirePhase, setMountedFirePhase] = useState<'idle' | 'fire' | 'bullet' | 'hit'>('idle');
+  const [mountedFireProgress, setMountedFireProgress] = useState(0);
+  const mountedFireRafRef = useRef<number | null>(null);
+
   // Fire simulator
   const [firePhase, setFirePhase] = useState<'idle' | 'fire' | 'bullet' | 'hit'>('idle');
   const [fireProgress, setFireProgress] = useState(0);
@@ -81,6 +97,35 @@ export function App() {
       h.dispose();
     }
     effectHandlesRef.current = [];
+  };
+
+  const disposeMountedWeapon = useCallback(() => {
+    if (mountedFireRafRef.current) {
+      cancelAnimationFrame(mountedFireRafRef.current);
+      mountedFireRafRef.current = null;
+    }
+    for (const h of mountedHandlesRef.current) {
+      h.dispose();
+    }
+    mountedHandlesRef.current = [];
+    setMountedWeaponHandles([]);
+    setMountedWeaponGroup(null);
+    setMountedFirePhase('idle');
+    setMountedFireProgress(0);
+  }, []);
+
+  const playSoundName = useCallback(async (wavName?: string) => {
+    if (!wavName || soundEngineRef.current.muted) return;
+    const bytes = await storeRef.current.loadSoundBytes(wavName);
+    if (bytes) {
+      void soundEngineRef.current.playWavBytes(wavName.toLowerCase(), bytes);
+    }
+  }, []);
+
+  const toggleSoundMute = () => {
+    const next = !soundMuted;
+    soundEngineRef.current.muted = next;
+    setSoundMuted(next);
   };
 
   const applySavedModsToMaterials = useCallback(
@@ -183,6 +228,8 @@ export function App() {
         cancelAnimationFrame(fireRafRef.current);
         fireRafRef.current = null;
       }
+      disposeMountedWeapon();
+      setMountedWeaponId(null);
       setFirePhase('idle');
       setFireProgress(0);
       setSelected(entry);
@@ -355,8 +402,9 @@ export function App() {
       cancelled = true;
       disposeCurrentModel();
       disposeCurrentEffects();
+      disposeMountedWeapon();
     };
-  }, [pickInitialItem]);
+  }, [pickInitialItem, disposeMountedWeapon]);
 
   const handleOpenLocalFolder = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
@@ -393,6 +441,8 @@ export function App() {
     setLoadingMsg('Đang tải hiệu ứng...');
     await loadBodyConditionEffects(bodyConditions, idx);
     setLoadingMsg(null);
+    const snd = bodyConditions[idx]?.s;
+    if (snd) void playSoundName(snd);
   };
 
   const hasWeaponSequence = useMemo(() => {
@@ -419,6 +469,7 @@ export function App() {
           setFirePhase('fire');
           setActiveBcIndex(fireIdx);
           void loadBodyConditionEffects(bodyConditions, fireIdx);
+          if (bodyConditions[fireIdx]?.s) void playSoundName(bodyConditions[fireIdx].s);
         }
         setFireProgress(t / 0.45);
       } else if (t < 1.9 && bulletIdx >= 0) {
@@ -427,6 +478,7 @@ export function App() {
           setFirePhase('bullet');
           setActiveBcIndex(bulletIdx);
           void loadBodyConditionEffects(bodyConditions, bulletIdx);
+          if (bodyConditions[bulletIdx]?.s) void playSoundName(bodyConditions[bulletIdx].s);
         }
         setFireProgress((t - 0.45) / 1.45);
       } else if (t < 3.05 && hitIdx >= 0) {
@@ -435,6 +487,7 @@ export function App() {
           setFirePhase('hit');
           setActiveBcIndex(hitIdx);
           void loadBodyConditionEffects(bodyConditions, hitIdx);
+          if (bodyConditions[hitIdx]?.s) void playSoundName(bodyConditions[hitIdx].s);
         }
         setFireProgress((t - 1.9) / 1.15);
       } else {
@@ -461,6 +514,231 @@ export function App() {
         return h;
       })
     );
+  };
+
+  const handleChangeEffectColor = (uid: string, hex: string) => {
+    setEffectHandles((prev) =>
+      prev.map((h) => {
+        if (h.uid === uid) h.setColor(hex);
+        return h;
+      })
+    );
+  };
+
+  const handleResetEffectColor = (uid: string) => {
+    setEffectHandles((prev) =>
+      prev.map((h) => {
+        if (h.uid === uid) h.resetColor();
+        return h;
+      })
+    );
+  };
+
+  const weaponHardpoints = useMemo<ObjectEffectLink[]>(() => {
+    return bodyConditions.find((b) => b.n.toLowerCase() === 'weapon_position')?.e ?? [];
+  }, [bodyConditions]);
+
+  const weaponCatalog = useMemo(
+    () => catalog.filter((c) => c.c === 'weapon' && c.ec > 0),
+    [catalog]
+  );
+
+  const loadMountedWeaponPhase = useCallback(
+    async (weaponId: string, phaseName: 'fire' | 'bullet' | 'hit', mode: 'all' | 'missiles' | 'guns') => {
+      const store = storeRef.current;
+      const wObj = store.objectInfo[weaponId];
+      if (!wObj) return;
+      const targetBc =
+        wObj.bc.find((b) => b.n.toLowerCase() === phaseName && b.e.length > 0) ||
+        wObj.bc.find((b) => b.n.toLowerCase() === 'bullet' && b.e.length > 0) ||
+        wObj.bc.find((b) => b.e.length > 0);
+      if (!targetBc) return;
+
+      let pts = weaponHardpoints;
+      if (mode === 'missiles' && pts.length >= 3) pts = pts.slice(2, 4);
+      else if (mode === 'guns' && pts.length >= 2) pts = pts.slice(0, 2);
+      if (pts.length === 0) return;
+
+      for (const h of mountedHandlesRef.current) h.dispose();
+      mountedHandlesRef.current = [];
+
+      const mountRoot = new THREE.Group();
+      mountRoot.name = `MountedWeapon_${weaponId}`;
+      const allHandles: ActiveEffectHandle[] = [];
+
+      await Promise.all(
+        pts.map(async (hp, hpIdx) => {
+          const hpGroup = new THREE.Group();
+          const p = hp.p ?? [0, 0, 0];
+          hpGroup.position.set(p[0], p[1], -p[2]);
+          hpGroup.name = `Hardpoint_${hpIdx}`;
+          mountRoot.add(hpGroup);
+          const bundle = await buildEffectsForBodyCondition(store, targetBc, hpGroup);
+          for (const h of bundle.handles) allHandles.push(h);
+        })
+      );
+
+      mountedHandlesRef.current = allHandles;
+      setMountedWeaponHandles(allHandles);
+      setMountedWeaponGroup(mountRoot);
+    },
+    [weaponHardpoints]
+  );
+
+  const handleMountWeapon = async (weaponId: string | null) => {
+    disposeMountedWeapon();
+    setMountedWeaponId(weaponId);
+    if (!weaponId) return;
+    await loadMountedWeaponPhase(weaponId, 'bullet', hardpointMode);
+  };
+
+  const handleChangeHardpointMode = async (mode: 'all' | 'missiles' | 'guns') => {
+    setHardpointMode(mode);
+    if (mountedWeaponId) {
+      await loadMountedWeaponPhase(mountedWeaponId, 'bullet', mode);
+    }
+  };
+
+  const handleFireMountedWeapon = () => {
+    if (!mountedWeaponId) return;
+    const wObj = storeRef.current.objectInfo[mountedWeaponId];
+    if (!wObj) return;
+    if (mountedFireRafRef.current) cancelAnimationFrame(mountedFireRafRef.current);
+
+    const fireBc = wObj.bc.find((b) => b.n.toLowerCase() === 'fire');
+    const bulletBc = wObj.bc.find((b) => b.n.toLowerCase() === 'bullet');
+    const hitBc = wObj.bc.find((b) => b.n.toLowerCase() === 'hit');
+
+    const start = performance.now();
+    let lastPhase: 'idle' | 'fire' | 'bullet' | 'hit' = 'idle';
+
+    const step = (now: number) => {
+      const t = (now - start) / 1000;
+      if (t < 0.4 && fireBc) {
+        if (lastPhase !== 'fire') {
+          lastPhase = 'fire';
+          setMountedFirePhase('fire');
+          void loadMountedWeaponPhase(mountedWeaponId, 'fire', hardpointMode);
+          if (fireBc.s) void playSoundName(fireBc.s);
+        }
+        setMountedFireProgress(t / 0.4);
+      } else if (t < 1.85 && bulletBc) {
+        if (lastPhase !== 'bullet') {
+          lastPhase = 'bullet';
+          setMountedFirePhase('bullet');
+          void loadMountedWeaponPhase(mountedWeaponId, 'bullet', hardpointMode);
+          if (bulletBc.s) void playSoundName(bulletBc.s);
+        }
+        setMountedFireProgress((t - 0.4) / 1.45);
+      } else if (t < 2.9 && hitBc) {
+        if (lastPhase !== 'hit') {
+          lastPhase = 'hit';
+          setMountedFirePhase('hit');
+          void loadMountedWeaponPhase(mountedWeaponId, 'hit', hardpointMode);
+          if (hitBc.s) void playSoundName(hitBc.s);
+        }
+        setMountedFireProgress((t - 1.85) / 1.05);
+      } else {
+        setMountedFirePhase('idle');
+        setMountedFireProgress(0);
+        void loadMountedWeaponPhase(mountedWeaponId, 'bullet', hardpointMode);
+        mountedFireRafRef.current = null;
+        return;
+      }
+      mountedFireRafRef.current = requestAnimationFrame(step);
+    };
+    mountedFireRafRef.current = requestAnimationFrame(step);
+  };
+
+  const handleDropObjFile = async (file: File) => {
+    const seq = ++loadSeqRef.current;
+    try {
+      setLoadingMsg(`Đang đọc file ${file.name}...`);
+      const { stem, archive } = await storeRef.current.loadSingleObjFile(file);
+      if (seq !== loadSeqRef.current) return;
+
+      disposeMountedWeapon();
+      setMountedWeaponId(null);
+      moddedCanvasesRef.current.clear();
+      allArchivesRef.current.clear();
+      mainTexSlotsRef.current = [];
+      mainMatsBySlotRef.current = new Map();
+      mainArchiveRef.current = archive;
+      allArchivesRef.current.set(archive.modelKey, archive);
+
+      let nextGroup: THREE.Group | null = null;
+      let nextMixer: THREE.AnimationMixer | null = null;
+      let nextAction: THREE.AnimationAction | null = null;
+      let nextDuration = 0;
+      let nextStats: XMeshStats | null = null;
+
+      if (archive.meshBytes) {
+        const texMap = new Map(archive.textures.map((t) => [t.name, t.threeTex]));
+        const parsed = buildThreeFromX(
+          archive.meshBytes,
+          archive.textures.map((t) => t.name),
+          (n) => texMap.get(n) ?? null
+        );
+        nextGroup = parsed.group;
+        nextStats = parsed.stats;
+        if (parsed.clips.length > 0) {
+          nextMixer = new THREE.AnimationMixer(parsed.group);
+          nextAction = nextMixer.clipAction(parsed.clips[0]);
+          nextAction.play();
+          nextDuration = parsed.clips[0].duration;
+        }
+        for (const t of archive.textures) {
+          const slotKey = `${archive.modelKey}:${t.name}`;
+          const mats = parsed.textureMaterials.get(t.name) || [];
+          mainMatsBySlotRef.current.set(slotKey, mats);
+          mainTexSlotsRef.current.push({
+            slotKey,
+            sourceModelKey: archive.modelKey,
+            entryName: t.name,
+            entryType: t.type,
+            materialName: stem,
+            width: t.width,
+            height: t.height,
+            isEffectMesh: false,
+            isModded: false,
+            previewUrl: t.url,
+            originalUrl: t.url,
+            uvTriangles: parsed.uvByTexture.get(t.name) ?? null,
+          });
+        }
+      }
+
+      disposeCurrentModel();
+      modelGroupRef.current = nextGroup;
+      setModelGroup(nextGroup);
+      setMixer(nextMixer);
+      setMainAction(nextAction);
+      setMainClipDuration(nextDuration);
+      setMeshStats(nextStats);
+
+      const oi = storeRef.current.objectInfo[stem];
+      const bcs = oi?.bc ?? [];
+      setBodyConditions(bcs);
+      const defaultIdx = Math.max(0, bcs.findIndex((b) => b.e.length > 0));
+      setActiveBcIndex(defaultIdx);
+
+      setSelected({
+        id: stem,
+        t: `${file.name} (Local Drop)`,
+        c: 'other',
+        hm: 1,
+        ro: 1,
+        ec: bcs.reduce((a, b) => a + b.e.length, 0),
+        bc: bcs.filter((b) => b.e.length > 0).map((b) => b.n),
+        an: [],
+      });
+
+      await loadBodyConditionEffects(bcs, defaultIdx);
+      setLoadingMsg(null);
+    } catch (err) {
+      setLoadingMsg(null);
+      alert(`Lỗi đọc file .obj: ${(err as Error).message}`);
+    }
   };
 
   // Skin Modding handlers
@@ -698,6 +976,13 @@ export function App() {
             onTriggerFireSequence={handleTriggerFireSequence}
             firePhase={firePhase}
             fireProgress={fireProgress}
+            mountedWeaponGroup={mountedWeaponGroup}
+            mountedWeaponHandles={mountedWeaponHandles}
+            mountedFirePhase={mountedFirePhase}
+            mountedFireProgress={mountedFireProgress}
+            soundMuted={soundMuted}
+            onToggleSoundMute={toggleSoundMute}
+            onDropObjFile={(f) => void handleDropObjFile(f)}
           />
 
           <InspectorPanel
@@ -707,6 +992,17 @@ export function App() {
             onSelectBc={(i) => void handleSelectBc(i)}
             effectHandles={effectHandles}
             onToggleEffect={handleToggleEffect}
+            onChangeEffectColor={handleChangeEffectColor}
+            onResetEffectColor={handleResetEffectColor}
+            onPlaySound={(wav) => void playSoundName(wav)}
+            weaponHardpoints={weaponHardpoints}
+            weaponCatalog={weaponCatalog}
+            mountedWeaponId={mountedWeaponId}
+            hardpointMode={hardpointMode}
+            onChangeHardpointMode={(m) => void handleChangeHardpointMode(m)}
+            onMountWeapon={(id) => void handleMountWeapon(id)}
+            onFireMountedWeapon={handleFireMountedWeapon}
+            mountedFirePhase={mountedFirePhase}
             hasWeaponSequence={hasWeaponSequence}
             onTriggerFireSequence={handleTriggerFireSequence}
             textureSlots={textureSlots}

@@ -290,10 +290,16 @@ def parse_omi(path: Path):
 
 
 class PackWriter:
-    def __init__(self, out_dir: Path, max_shard_bytes: int = MAX_SHARD_BYTES):
+    def __init__(
+        self,
+        out_dir: Path,
+        max_shard_bytes: int = MAX_SHARD_BYTES,
+        prefix: str = "pack",
+    ):
         self.out_dir = out_dir
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self.max_shard_bytes = max_shard_bytes
+        self.prefix = prefix
         self.packs: list[str] = []
         self.entries: dict[str, list[int]] = {}
         self._buf = bytearray()
@@ -302,7 +308,7 @@ class PackWriter:
     def _flush(self):
         if not self._buf:
             return
-        fname = f"pack-{self._pack_idx:02d}.pak"
+        fname = f"{self.prefix}-{self._pack_idx:02d}.pak"
         (self.out_dir / fname).write_bytes(self._buf)
         self.packs.append(fname)
         self._pack_idx += 1
@@ -344,11 +350,29 @@ def main():
     parser.add_argument("--out-dir", default="web/public/assets")
     parser.add_argument("--unpack-raw", default=None, help="Optional dir to dump raw PNG textures")
     parser.add_argument("--only-objectinfo", action="store_true", help="Only regenerate objectinfo.json without touching packs")
+    parser.add_argument("--only-sounds", action="store_true", help="Only pack Res-snd/sound.dat into sound-*.pak + sounds-index.json")
     args = parser.parse_args()
 
     game_dir = Path(args.game_dir)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    if args.only_sounds:
+        snd_path = game_dir / "Res-snd" / "sound.dat"
+        print(f"Packing sounds from {snd_path}...")
+        snd_packer = PackWriter(out_dir / "packs", max_shard_bytes=35 * 1024 * 1024, prefix="sound")
+        count = 0
+        for name, _et, payload in iter_gamedata(snd_path):
+            key = name.strip().lower()
+            if key:
+                snd_packer.add(key, payload)
+                count += 1
+        snd_idx = snd_packer.finish()
+        idx_file = out_dir / "sounds-index.json"
+        idx_file.write_text(json.dumps(snd_idx, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        sizes = [(out_dir / "packs" / p).stat().st_size for p in snd_idx["packs"]]
+        print(f"Packed {count} WAVs into {snd_idx['packs']} ({[round(s/1048576, 1) for s in sizes]} MB)")
+        return
 
     if args.only_objectinfo:
         print("Parsing objectinfo.inf only...")

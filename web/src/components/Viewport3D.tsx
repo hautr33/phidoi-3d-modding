@@ -14,6 +14,8 @@ import {
   Rocket,
   Sparkles,
   Sun,
+  Volume2,
+  VolumeX,
   Wind,
   Box,
 } from 'lucide-react';
@@ -47,6 +49,13 @@ interface Viewport3DProps {
   onTriggerFireSequence: () => void;
   firePhase: 'idle' | 'fire' | 'bullet' | 'hit';
   fireProgress: number;
+  mountedWeaponGroup?: THREE.Group | null;
+  mountedWeaponHandles?: ActiveEffectHandle[];
+  mountedFirePhase?: 'idle' | 'fire' | 'bullet' | 'hit';
+  mountedFireProgress?: number;
+  soundMuted: boolean;
+  onToggleSoundMute: () => void;
+  onDropObjFile?: (file: File) => void;
 }
 
 type LightPreset = 'hangar' | 'space' | 'bright';
@@ -69,6 +78,13 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       onTriggerFireSequence,
       firePhase,
       fireProgress,
+      mountedWeaponGroup = null,
+      mountedWeaponHandles = [],
+      mountedFirePhase = 'idle',
+      mountedFireProgress = 0,
+      soundMuted,
+      onToggleSoundMute,
+      onDropObjFile,
     },
     ref
   ) => {
@@ -82,6 +98,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
     const [windMotion, setWindMotion] = useState(true);
     const [lightPreset, setLightPreset] = useState<LightPreset>('hangar');
     const [fps, setFps] = useState(60);
+    const [dragOverObj, setDragOverObj] = useState(false);
 
     // Refs for animation loop access without re-mounting WebGL context
     const sceneRef = useRef<THREE.Scene | null>(null);
@@ -110,6 +127,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       effectHandles,
       firePhase,
       fireProgress,
+      mountedWeaponGroup,
+      mountedWeaponHandles,
+      mountedFirePhase,
+      mountedFireProgress,
     });
     stateRef.current = {
       playing,
@@ -122,6 +143,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       effectHandles,
       firePhase,
       fireProgress,
+      mountedWeaponGroup,
+      mountedWeaponHandles,
+      mountedFirePhase,
+      mountedFireProgress,
     };
 
     useEffect(() => {
@@ -307,6 +332,22 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           }
         }
 
+        if (st.mountedWeaponGroup) {
+          if (st.mountedFirePhase === 'bullet') {
+            st.mountedWeaponGroup.position.set(0, 0, -st.mountedFireProgress * 75);
+          } else if (st.mountedFirePhase === 'hit') {
+            st.mountedWeaponGroup.position.set(0, 0, -75);
+          } else {
+            st.mountedWeaponGroup.position.set(0, 0, 0);
+          }
+        }
+        for (const mh of st.mountedWeaponHandles) {
+          mh.group.visible = mh.visible;
+          if (mh.visible && dt > 0) {
+            mh.update(dt, totalTime, windSpeed);
+          }
+        }
+
         controls.update();
         if (st.bloomEnabled) {
           composer.render();
@@ -330,15 +371,16 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       };
     }, []);
 
-    // Attach current modelGroup and effectGroup to stage
+    // Attach current modelGroup, effectGroup, and mountedWeaponGroup to stage
     useEffect(() => {
       const stage = rootStageRef.current;
       if (!stage) return;
       stage.clear();
       if (modelGroup) stage.add(modelGroup);
       if (effectGroup) stage.add(effectGroup);
+      if (mountedWeaponGroup) stage.add(mountedWeaponGroup);
       fitCamera();
-    }, [modelGroup, effectGroup]);
+    }, [modelGroup, effectGroup, mountedWeaponGroup]);
 
     // Sync bloom strength
     useEffect(() => {
@@ -391,7 +433,48 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
     }, [lightPreset]);
 
     return (
-      <div className="viewport-wrap" ref={mountRef}>
+      <div
+        className="viewport-wrap"
+        ref={mountRef}
+        onDragOver={(e) => {
+          if (e.dataTransfer?.types?.includes('Files')) {
+            e.preventDefault();
+            setDragOverObj(true);
+          }
+        }}
+        onDragLeave={() => setDragOverObj(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragOverObj(false);
+          const f = Array.from(e.dataTransfer.files || []).find((x) =>
+            x.name.toLowerCase().endsWith('.obj')
+          );
+          if (f && onDropObjFile) {
+            onDropObjFile(f);
+          }
+        }}
+      >
+        {dragOverObj && (
+          <div
+            style={{
+              position: 'absolute',
+              inset: 12,
+              border: '2px dashed var(--accent)',
+              borderRadius: 12,
+              background: 'rgba(56, 189, 248, 0.14)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              zIndex: 30,
+              pointerEvents: 'none',
+              fontSize: 15,
+              fontWeight: 700,
+              color: '#bae6fd',
+            }}
+          >
+            Thả file .obj vào đây để xem 3D + Hiệu ứng & Mod Skin
+          </div>
+        )}
         {/* Top-left HUD Telemetry */}
         <div className="hud-overlay-top">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -528,6 +611,14 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             title={`Ánh sáng: ${lightPreset}`}
           >
             <Sun size={13} /> {lightPreset}
+          </button>
+
+          <button
+            className={`btn btn-sm ${!soundMuted ? 'btn-primary' : ''}`}
+            onClick={onToggleSoundMute}
+            title={soundMuted ? 'Bật âm thanh .wav' : 'Tắt âm thanh .wav'}
+          >
+            {soundMuted ? <VolumeX size={13} /> : <Volume2 size={13} />}
           </button>
 
           <button className="btn btn-sm" onClick={fitCamera} title="Đưa camera về tâm">

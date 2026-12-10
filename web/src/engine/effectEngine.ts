@@ -17,6 +17,10 @@ export interface ActiveEffectHandle {
   typeLabel: 'ObjectAni' | 'SpriteAni' | 'Particle' | 'Trace' | 'Unknown';
   group: THREE.Group;
   visible: boolean;
+  defaultColorHex: string;
+  currentColorHex: string;
+  setColor: (hex: string) => void;
+  resetColor: () => void;
   update: (dt: number, totalTime: number, windDriftSpeed: number) => void;
   dispose: () => void;
 }
@@ -132,6 +136,10 @@ async function buildSingleEffect(
         typeLabel: 'Unknown',
         group: effGroup,
         visible: true,
+        defaultColorHex: '#38bdf8',
+        currentColorHex: '#38bdf8',
+        setColor: () => {},
+        resetColor: () => {},
         update: () => {},
         dispose: () => {},
       },
@@ -261,36 +269,51 @@ async function buildSingleEffect(
     }
 
     const animSpeed = Math.abs(info.ov) > 0.01 && Math.abs(info.ov) < 100 ? info.ov : 1;
-    return {
-      handle: {
-        uid,
-        link,
-        info,
-        typeLabel: 'ObjectAni',
-        group: effGroup,
-        visible: true,
-        update: (dt, totalTime) => {
-          if (mixer) mixer.update(dt * animSpeed);
-          if (info.tv !== 0) {
-            for (const m of matsToAnimate) {
-              if (m.map) {
-                m.map.offset.y = (totalTime * info.tv * 0.15) % 1;
-              }
-            }
-          }
-          if (info.ct > 0 && (info.cs[0] !== 0 || info.cs[3] !== 0)) {
-            const cycle = (totalTime % Math.max(info.ct * 10, 1.2)) / Math.max(info.ct * 10, 1.2);
-            const pulse = 0.75 + 0.25 * Math.sin(cycle * Math.PI * 2);
-            for (const m of matsToAnimate) {
-              m.opacity = Math.max(0.15, Math.min(1, baseAlpha * pulse));
-            }
-          }
-        },
-        dispose: () => {
-          mixer?.stopAllAction();
-          disposeObject3D(effGroup);
-        },
+    const defaultHex = `#${baseColor.getHexString()}`;
+    const objHandle: ActiveEffectHandle = {
+      uid,
+      link,
+      info,
+      typeLabel: 'ObjectAni',
+      group: effGroup,
+      visible: true,
+      defaultColorHex: defaultHex,
+      currentColorHex: defaultHex,
+      setColor: (hex: string) => {
+        baseColor.set(hex);
+        for (const m of matsToAnimate) {
+          m.color.copy(baseColor);
+          m.needsUpdate = true;
+        }
+        objHandle.currentColorHex = hex;
       },
+      resetColor: () => {
+        objHandle.setColor(defaultHex);
+      },
+      update: (dt, totalTime) => {
+        if (mixer) mixer.update(dt * animSpeed);
+        if (info.tv !== 0) {
+          for (const m of matsToAnimate) {
+            if (m.map) {
+              m.map.offset.y = (totalTime * info.tv * 0.15) % 1;
+            }
+          }
+        }
+        if (info.ct > 0 && (info.cs[0] !== 0 || info.cs[3] !== 0)) {
+          const cycle = (totalTime % Math.max(info.ct * 10, 1.2)) / Math.max(info.ct * 10, 1.2);
+          const pulse = 0.75 + 0.25 * Math.sin(cycle * Math.PI * 2);
+          for (const m of matsToAnimate) {
+            m.opacity = Math.max(0.15, Math.min(1, baseAlpha * pulse));
+          }
+        }
+      },
+      dispose: () => {
+        mixer?.stopAllAction();
+        disposeObject3D(effGroup);
+      },
+    };
+    return {
+      handle: objHandle,
       texSlots,
       materialsBySlot,
       archive: archiveOut,
@@ -315,24 +338,36 @@ async function buildSingleEffect(
     sprite.scale.set(sz, sz, 1);
     effGroup.add(sprite);
 
-    return {
-      handle: {
-        uid,
-        link,
-        info,
-        typeLabel: 'SpriteAni',
-        group: effGroup,
-        visible: true,
-        update: (_dt, totalTime) => {
-          const period = Math.max(0.4, info.tk * Math.max(info.tc, 4));
-          const phase = (totalTime % period) / period;
-          const pulse = 0.85 + 0.25 * Math.sin(phase * Math.PI * 2);
-          sprite.scale.set(sz * pulse, sz * pulse, 1);
-        },
-        dispose: () => {
-          mat.dispose();
-        },
+    const defaultHex = `#${col.getHexString()}`;
+    const sprHandle: ActiveEffectHandle = {
+      uid,
+      link,
+      info,
+      typeLabel: 'SpriteAni',
+      group: effGroup,
+      visible: true,
+      defaultColorHex: defaultHex,
+      currentColorHex: defaultHex,
+      setColor: (hex: string) => {
+        mat.color.set(hex);
+        mat.needsUpdate = true;
+        sprHandle.currentColorHex = hex;
       },
+      resetColor: () => {
+        sprHandle.setColor(defaultHex);
+      },
+      update: (_dt, totalTime) => {
+        const period = Math.max(0.4, info.tk * Math.max(info.tc, 4));
+        const phase = (totalTime % period) / period;
+        const pulse = 0.85 + 0.25 * Math.sin(phase * Math.PI * 2);
+        sprite.scale.set(sz * pulse, sz * pulse, 1);
+      },
+      dispose: () => {
+        mat.dispose();
+      },
+    };
+    return {
+      handle: sprHandle,
       texSlots,
       materialsBySlot,
     };
@@ -397,46 +432,61 @@ async function buildSingleEffect(
     points.frustumCulled = false;
     effGroup.add(points);
 
-    const r0 = clamp01(info.c[0]);
-    const g0 = clamp01(info.c[1]);
-    const b0 = clamp01(info.c[2]);
+    let r0 = clamp01(info.c[0]);
+    let g0 = clamp01(info.c[1]);
+    let b0 = clamp01(info.c[2]);
+    const pColor = new THREE.Color(r0, g0, b0);
+    const defaultHex = `#${pColor.getHexString()}`;
     const grav = Math.max(-20, Math.min(20, info.gr));
 
-    return {
-      handle: {
-        uid,
-        link,
-        info,
-        typeLabel: 'Particle',
-        group: effGroup,
-        visible: true,
-        update: (dt, _totalTime, windDriftSpeed) => {
-          const posAttr = geom.getAttribute('position') as THREE.BufferAttribute;
-          const colAttr = geom.getAttribute('color') as THREE.BufferAttribute;
-          for (let i = 0; i < maxParticles; i++) {
-            const p = pStates[i];
-            p.age += dt;
-            if (p.age >= p.life) {
-              respawn(p, false);
-            }
-            p.vy -= grav * dt * 0.25;
-            p.x += p.vx * dt;
-            p.y += p.vy * dt;
-            p.z += (p.vz + windDriftSpeed * 0.45) * dt;
-
-            const tNorm = p.age / p.life;
-            const fade = Math.max(0, 1 - tNorm);
-            posAttr.setXYZ(i, p.x, p.y, p.z);
-            colAttr.setXYZ(i, r0 * fade, g0 * fade, b0 * fade);
-          }
-          posAttr.needsUpdate = true;
-          colAttr.needsUpdate = true;
-        },
-        dispose: () => {
-          geom.dispose();
-          mat.dispose();
-        },
+    const partHandle: ActiveEffectHandle = {
+      uid,
+      link,
+      info,
+      typeLabel: 'Particle',
+      group: effGroup,
+      visible: true,
+      defaultColorHex: defaultHex,
+      currentColorHex: defaultHex,
+      setColor: (hex: string) => {
+        pColor.set(hex);
+        r0 = pColor.r;
+        g0 = pColor.g;
+        b0 = pColor.b;
+        partHandle.currentColorHex = hex;
       },
+      resetColor: () => {
+        partHandle.setColor(defaultHex);
+      },
+      update: (dt, _totalTime, windDriftSpeed) => {
+        const posAttr = geom.getAttribute('position') as THREE.BufferAttribute;
+        const colAttr = geom.getAttribute('color') as THREE.BufferAttribute;
+        for (let i = 0; i < maxParticles; i++) {
+          const p = pStates[i];
+          p.age += dt;
+          if (p.age >= p.life) {
+            respawn(p, false);
+          }
+          p.vy -= grav * dt * 0.25;
+          p.x += p.vx * dt;
+          p.y += p.vy * dt;
+          p.z += (p.vz + windDriftSpeed * 0.45) * dt;
+
+          const tNorm = p.age / p.life;
+          const fade = Math.max(0, 1 - tNorm);
+          posAttr.setXYZ(i, p.x, p.y, p.z);
+          colAttr.setXYZ(i, r0 * fade, g0 * fade, b0 * fade);
+        }
+        posAttr.needsUpdate = true;
+        colAttr.needsUpdate = true;
+      },
+      dispose: () => {
+        geom.dispose();
+        mat.dispose();
+      },
+    };
+    return {
+      handle: partHandle,
       texSlots,
       materialsBySlot,
     };
@@ -502,52 +552,63 @@ async function buildSingleEffect(
   const prevWorldPos = new THREE.Vector3();
   let hasPrev = false;
 
-  return {
-    handle: {
-      uid,
-      link,
-      info,
-      typeLabel: 'Trace',
-      group: effGroup,
-      visible: true,
-      update: (dt, _totalTime, windDriftSpeed) => {
-        effGroup.getWorldPosition(worldPosNow);
-        if (!hasPrev) {
-          prevWorldPos.copy(worldPosNow);
-          hasPrev = true;
-        }
-        const moveDelta = new THREE.Vector3().subVectors(worldPosNow, prevWorldPos);
-        const invQ = effGroup.getWorldQuaternion(new THREE.Quaternion()).invert();
-        moveDelta.applyQuaternion(invQ);
-        prevWorldPos.copy(worldPosNow);
-
-        const drift = windDriftSpeed * dt;
-        for (let i = segs - 1; i >= 1; i--) {
-          history[i].copy(history[i - 1]).sub(moveDelta);
-          history[i].z += drift;
-        }
-        history[0].set(0, 0, 0);
-
-        const posAttr = geom.getAttribute('position') as THREE.BufferAttribute;
-        for (let c = 0; c < nCross; c++) {
-          const angle = (c * Math.PI) / nCross;
-          const ox = Math.cos(angle) * halfSize;
-          const oy = Math.sin(angle) * halfSize;
-          const vBase = c * vertsPerRibbon;
-          for (let s = 0; s < segs; s++) {
-            const taper = 1 - (s / segs) * 0.65;
-            const pt = history[s];
-            posAttr.setXYZ(vBase + s * 2, pt.x - ox * taper, pt.y - oy * taper, pt.z);
-            posAttr.setXYZ(vBase + s * 2 + 1, pt.x + ox * taper, pt.y + oy * taper, pt.z);
-          }
-        }
-        posAttr.needsUpdate = true;
-      },
-      dispose: () => {
-        geom.dispose();
-        mat.dispose();
-      },
+  const traceHandle: ActiveEffectHandle = {
+    uid,
+    link,
+    info,
+    typeLabel: 'Trace',
+    group: effGroup,
+    visible: true,
+    defaultColorHex: '#ffffff',
+    currentColorHex: '#ffffff',
+    setColor: (hex: string) => {
+      mat.color.set(hex);
+      mat.needsUpdate = true;
+      traceHandle.currentColorHex = hex;
     },
+    resetColor: () => {
+      traceHandle.setColor('#ffffff');
+    },
+    update: (dt, _totalTime, windDriftSpeed) => {
+      effGroup.getWorldPosition(worldPosNow);
+      if (!hasPrev) {
+        prevWorldPos.copy(worldPosNow);
+        hasPrev = true;
+      }
+      const moveDelta = new THREE.Vector3().subVectors(worldPosNow, prevWorldPos);
+      const invQ = effGroup.getWorldQuaternion(new THREE.Quaternion()).invert();
+      moveDelta.applyQuaternion(invQ);
+      prevWorldPos.copy(worldPosNow);
+
+      const drift = windDriftSpeed * dt;
+      for (let i = segs - 1; i >= 1; i--) {
+        history[i].copy(history[i - 1]).sub(moveDelta);
+        history[i].z += drift;
+      }
+      history[0].set(0, 0, 0);
+
+      const posAttr = geom.getAttribute('position') as THREE.BufferAttribute;
+      for (let c = 0; c < nCross; c++) {
+        const angle = (c * Math.PI) / nCross;
+        const ox = Math.cos(angle) * halfSize;
+        const oy = Math.sin(angle) * halfSize;
+        const vBase = c * vertsPerRibbon;
+        for (let s = 0; s < segs; s++) {
+          const taper = 1 - (s / segs) * 0.65;
+          const pt = history[s];
+          posAttr.setXYZ(vBase + s * 2, pt.x - ox * taper, pt.y - oy * taper, pt.z);
+          posAttr.setXYZ(vBase + s * 2 + 1, pt.x + ox * taper, pt.y + oy * taper, pt.z);
+        }
+      }
+      posAttr.needsUpdate = true;
+    },
+    dispose: () => {
+      geom.dispose();
+      mat.dispose();
+    },
+  };
+  return {
+    handle: traceHandle,
     texSlots,
     materialsBySlot,
   };

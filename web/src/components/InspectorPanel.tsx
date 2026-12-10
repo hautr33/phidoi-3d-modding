@@ -18,6 +18,7 @@ import {
   BodyConditionInfo,
   CatalogEntry,
   LinkedItemMeta,
+  ObjectEffectLink,
   TextureSlotInfo,
 } from '../types/assets';
 import { ActiveEffectHandle } from '../engine/effectEngine';
@@ -30,6 +31,17 @@ interface InspectorPanelProps {
   onSelectBc: (index: number) => void;
   effectHandles: ActiveEffectHandle[];
   onToggleEffect: (uid: string) => void;
+  onChangeEffectColor: (uid: string, hex: string) => void;
+  onResetEffectColor: (uid: string) => void;
+  onPlaySound: (wavName: string) => void;
+  weaponHardpoints: ObjectEffectLink[];
+  weaponCatalog: CatalogEntry[];
+  mountedWeaponId: string | null;
+  hardpointMode: 'all' | 'missiles' | 'guns';
+  onChangeHardpointMode: (mode: 'all' | 'missiles' | 'guns') => void;
+  onMountWeapon: (weaponId: string | null) => void;
+  onFireMountedWeapon: () => void;
+  mountedFirePhase: 'idle' | 'fire' | 'bullet' | 'hit';
   hasWeaponSequence: boolean;
   onTriggerFireSequence: () => void;
   textureSlots: TextureSlotInfo[];
@@ -54,6 +66,17 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onSelectBc,
   effectHandles,
   onToggleEffect,
+  onChangeEffectColor,
+  onResetEffectColor,
+  onPlaySound,
+  weaponHardpoints,
+  weaponCatalog,
+  mountedWeaponId,
+  hardpointMode,
+  onChangeHardpointMode,
+  onMountWeapon,
+  onFireMountedWeapon,
+  mountedFirePhase,
   hasWeaponSequence,
   onTriggerFireSequence,
   textureSlots,
@@ -76,6 +99,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     sat: 100,
     bright: 100,
   });
+  const [weaponSearch, setWeaponSearch] = useState('');
 
   const activeBc = bodyConditions[activeBcIndex] ?? null;
 
@@ -164,6 +188,78 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 )}
               </div>
 
+              {weaponHardpoints.length > 0 && (
+                <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 7, borderColor: 'rgba(56, 189, 248, 0.35)' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <span style={{ fontSize: 11, fontWeight: 700, color: '#7dd3fc' }}>
+                      LẮP VŨ KHÍ ({weaponHardpoints.length} nòng)
+                    </span>
+                    {mountedWeaponId && (
+                      <button className="btn btn-sm" onClick={() => onMountWeapon(null)}>
+                        Tháo vũ khí
+                      </button>
+                    )}
+                  </div>
+
+                  <input
+                    className="input"
+                    style={{ padding: '5px 8px', fontSize: 11 }}
+                    placeholder="Lọc tên lửa / súng (vd: Trok, Hurricane)..."
+                    value={weaponSearch}
+                    onChange={(e) => setWeaponSearch(e.target.value)}
+                  />
+
+                  <select
+                    className="input"
+                    style={{ padding: '5px 8px', fontSize: 11 }}
+                    value={mountedWeaponId ?? ''}
+                    onChange={(e) => onMountWeapon(e.target.value || null)}
+                  >
+                    <option value="">-- Chọn vũ khí để lắp --</option>
+                    {weaponCatalog
+                      .filter((w) => {
+                        const q = weaponSearch.trim().toLowerCase();
+                        return (
+                          !q ||
+                          w.t.toLowerCase().includes(q) ||
+                          w.id.toLowerCase().includes(q)
+                        );
+                      })
+                      .slice(0, 120)
+                      .map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.t} ({w.id})
+                        </option>
+                      ))}
+                  </select>
+
+                  <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
+                    <select
+                      className="btn btn-sm"
+                      style={{ flex: 1 }}
+                      value={hardpointMode}
+                      onChange={(e) =>
+                        onChangeHardpointMode(e.target.value as 'all' | 'missiles' | 'guns')
+                      }
+                    >
+                      <option value="all">Tất cả nòng ({weaponHardpoints.length})</option>
+                      <option value="missiles">Nòng Tên lửa (2, 3)</option>
+                      <option value="guns">Nòng Súng (0, 1)</option>
+                    </select>
+
+                    {mountedWeaponId && (
+                      <button
+                        className="btn btn-sm btn-amber"
+                        disabled={mountedFirePhase !== 'idle'}
+                        onClick={onFireMountedWeapon}
+                      >
+                        <Rocket size={12} /> Bắn từ Giáp
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {activeBc && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -171,9 +267,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       EFFECT ĐÍNH KÈM ({effectHandles.length})
                     </span>
                     {activeBc.s && (
-                      <span className="badge badge-slate">
-                        <Volume2 size={10} /> {activeBc.s}
-                      </span>
+                      <button
+                        className="btn btn-sm"
+                        onClick={() => onPlaySound(activeBc.s!)}
+                        title="Nghe âm thanh .wav"
+                      >
+                        <Volume2 size={11} /> {activeBc.s}
+                      </button>
                     )}
                   </div>
 
@@ -215,18 +315,36 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         </div>
 
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, fontSize: 11, color: 'var(--text-dim)', alignItems: 'center' }}>
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                            <span
+                          <label
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}
+                            title="ColorShop: Đổi màu effect trực tiếp"
+                          >
+                            <input
+                              type="color"
+                              value={h.currentColorHex}
+                              onChange={(e) => onChangeEffectColor(h.uid, e.target.value)}
                               style={{
-                                width: 10,
-                                height: 10,
-                                borderRadius: 2,
-                                background: colorCss,
+                                width: 18,
+                                height: 18,
+                                padding: 0,
                                 border: '1px solid rgba(255,255,255,0.3)',
+                                borderRadius: 3,
+                                background: 'transparent',
+                                cursor: 'pointer',
                               }}
                             />
                             {blendStr}
-                          </span>
+                          </label>
+                          {h.currentColorHex !== h.defaultColorHex && (
+                            <button
+                              className="btn btn-sm"
+                              style={{ padding: '1px 5px', fontSize: 10 }}
+                              onClick={() => onResetEffectColor(h.uid)}
+                              title="Khôi phục màu effect gốc"
+                            >
+                              <RotateCcw size={10} />
+                            </button>
+                          )}
                           <span>
                             Pos: [{(h.link.p ?? [0, 0, 0]).map((v) => v.toFixed(1)).join(', ')}]
                           </span>

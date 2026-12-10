@@ -57,12 +57,14 @@ export class AssetStore {
 
   // Online mode indices
   private packsIndex: PacksIndex | null = null;
+  private soundsIndex: PacksIndex | null = null;
   private modelsMeta: Record<string, ModelMeta> = {};
   private spreffIndex: Record<string, string> = {};
 
   // Local mode files
   private localObjFiles = new Map<string, File>(); // "obj:id" | "eff:id" -> File
   private localSpreffMap = new Map<string, Uint8Array>();
+  private localSoundMap = new Map<string, Uint8Array>();
 
   // Caches & in-flight deduplication
   private blobCache = new Map<string, Uint8Array>();
@@ -98,7 +100,7 @@ export class AssetStore {
     this.effectInfo = effInfo;
     this.catalog = catalog;
 
-    // Lazy-load items-by-id.json in background (non-blocking for startup)
+    // Lazy-load items-by-id.json and sounds-index.json in background (non-blocking)
     void this.fetchJsonCached<Record<string, LinkedItemMeta[]>>(
       'items-by-id',
       'assets/items-by-id.json'
@@ -107,6 +109,14 @@ export class AssetStore {
         if (this.mode === 'online') {
           this.itemsById = itemsById;
           onItemsLoaded?.();
+        }
+      })
+      .catch(() => {});
+
+    void this.fetchJsonCached<PacksIndex>('sounds-index', 'assets/sounds-index.json')
+      .then((sndIdx) => {
+        if (this.mode === 'online') {
+          this.soundsIndex = sndIdx;
         }
       })
       .catch(() => {});
@@ -120,6 +130,7 @@ export class AssetStore {
     this.clearRuntimeCaches();
     this.localObjFiles.clear();
     this.localSpreffMap.clear();
+    this.localSoundMap.clear();
 
     const files = Array.from(fileList);
     let objInfFile: File | null = null;
@@ -127,6 +138,7 @@ export class AssetStore {
     let omiFile: File | null = null;
     let spreffFile: File | null = null;
     let steffFile: File | null = null;
+    let soundDatFile: File | null = null;
 
     for (const f of files) {
       const rel = (f.webkitRelativePath || f.name).replace(/\\/g, '/').toLowerCase();
@@ -146,6 +158,8 @@ export class AssetStore {
         spreffFile = f;
       } else if (base === 'steff.tex') {
         steffFile = f;
+      } else if (base === 'sound.dat') {
+        soundDatFile = f;
       }
     }
 
@@ -161,11 +175,16 @@ export class AssetStore {
       ? this.parseLocalEffectInfo(await effInfFile.arrayBuffer())
       : {};
 
-    onProgress?.('Đang đọc spreff.tex...');
+    onProgress?.('Đang đọc spreff.tex & sound.dat...');
     for (const sf of [spreffFile, steffFile]) {
       if (!sf) continue;
       for (const e of parseGameData(await sf.arrayBuffer())) {
         this.localSpreffMap.set(e.name.toLowerCase(), e.data);
+      }
+    }
+    if (soundDatFile) {
+      for (const e of parseGameData(await soundDatFile.arrayBuffer())) {
+        this.localSoundMap.set(e.name.toLowerCase(), e.data);
       }
     }
 
@@ -319,30 +338,38 @@ export class AssetStore {
   }
 
   private fetchPackSlice(key: string): Promise<Uint8Array | null> {
-    const cached = this.blobCache.get(key);
+    if (!this.packsIndex) return Promise.resolve(null);
+    return this.fetchIndexedSlice(this.packsIndex, key, `blob:${key}`);
+  }
+
+  private fetchIndexedSlice(
+    index: PacksIndex,
+    key: string,
+    cacheKey: string
+  ): Promise<Uint8Array | null> {
+    const cached = this.blobCache.get(cacheKey);
     if (cached) return Promise.resolve(cached);
 
-    const pending = this.inFlightSlices.get(key);
+    const pending = this.inFlightSlices.get(cacheKey);
     if (pending) return pending;
 
     const task = (async (): Promise<Uint8Array | null> => {
-      if (!this.packsIndex) return null;
-      const loc = this.packsIndex.entries[key];
+      const loc = index.entries[key];
       if (!loc) return null;
       const [packIdx, offset, length] = loc;
-      const packName = this.packsIndex.packs[packIdx];
+      const packName = index.packs[packIdx];
       if (!packName) return null;
 
-      const idbSlice = await idbGet<Uint8Array>(`blob:${key}`);
+      const idbSlice = await idbGet<Uint8Array>(cacheKey);
       if (idbSlice && idbSlice.byteLength === length) {
-        this.blobCache.set(key, idbSlice);
+        this.blobCache.set(cacheKey, idbSlice);
         return idbSlice;
       }
 
       const fullCached = this.fullPackFallback.get(packName);
       if (fullCached) {
         const slice = fullCached.slice(offset, offset + length);
-        this.blobCache.set(key, slice);
+        this.blobCache.set(cacheKey, slice);
         return slice;
       }
 
@@ -361,15 +388,61 @@ export class AssetStore {
       } else {
         slice = buf.slice(0, length);
       }
-      this.blobCache.set(key, slice);
-      void idbSet(`blob:${key}`, slice);
+      this.blobCache.set(cacheKey, slice);
+      void idbSet(cacheKey, slice);
       return slice;
     })().finally(() => {
-      this.inFlightSlices.delete(key);
+      this.inFlightSlices.delete(cacheKey);
     });
 
-    this.inFlightSlices.set(key, task);
+    this.inFlightSlices.set(cacheKey, task);
     return task;
+  }
+
+  async loadSoundBytes(wavName: string): Promise<Uint8Array | null> {
+    const stem = wavName
+      .replace(/\.[^.]+$/, '')
+      .trim()
+      .toLowerCase();
+    if (!stem) return null;
+    if (this.mode === 'online') {
+      if (!this.soundsIndex) return null;
+      return this.fetchIndexedSlice(this.soundsIndex, stem, `snd:${stem}`);
+    }
+    return this.localSoundMap.get(stem) ?? null;
+  }
+
+  async loadSingleObjFile(file: File): Promise<{ stem: string; archive: LoadedArchiveData }> {
+    const stem = file.name.replace(/\.[^.]+$/, '').trim();
+    const modelKey = `drop:${stem}`;
+    const entries: GameDataEntry[] = parseGameData(await file.arrayBuffer());
+    let meshBytes: Uint8Array | null = null;
+    const textures: LoadedArchiveData['textures'] = [];
+    const nonce = Date.now();
+
+    for (const e of entries) {
+      if (isXFilePayload(e.data)) {
+        meshBytes = e.data;
+      } else {
+        const decoded = await this.decodeImageBytesToTexture(
+          `drop:${stem}:${nonce}:${e.name}`,
+          e.data
+        );
+        if (decoded) {
+          textures.push({
+            name: e.name,
+            type: e.type,
+            width: decoded.width,
+            height: decoded.height,
+            url: decoded.url,
+            threeTex: decoded.tex,
+          });
+        }
+      }
+    }
+
+    const archive: LoadedArchiveData = { modelKey, meshBytes, textures };
+    return { stem, archive };
   }
 
   private async decodeImageBytesToTexture(
