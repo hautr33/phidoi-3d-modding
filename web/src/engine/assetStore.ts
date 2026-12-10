@@ -476,17 +476,19 @@ export class AssetStore {
         );
         url = URL.createObjectURL(blob);
         threeTex = new THREE.CanvasTexture(canvas);
+        threeTex.flipY = true;
       } else {
         const blob = new Blob([new Uint8Array(rawBytes)]);
         url = URL.createObjectURL(blob);
-        const bmp = await createImageBitmap(blob);
+        const bmp = await createImageBitmap(blob, { imageOrientation: 'flipY' });
         width = bmp.width;
         height = bmp.height;
         threeTex = new THREE.Texture(bmp);
+        // WebGL ignores flipY on ImageBitmap sources; flipY was applied during decode above
+        threeTex.flipY = false;
       }
 
       threeTex.colorSpace = THREE.SRGBColorSpace;
-      threeTex.flipY = true;
       threeTex.wrapS = THREE.RepeatWrapping;
       threeTex.wrapT = THREE.RepeatWrapping;
       threeTex.needsUpdate = true;

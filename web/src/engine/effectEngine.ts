@@ -25,6 +25,48 @@ export interface ActiveEffectHandle {
   dispose: () => void;
 }
 
+export function extractSequentialFrames(
+  textures: { name: string; threeTex: THREE.Texture }[]
+): THREE.Texture[] {
+  const candidates = textures.filter((t) => {
+    const stem = t.name.replace(/\.[^.]+$/, '').trim();
+    return !(stem.length >= 4 && (stem.endsWith('98') || stem.endsWith('99')));
+  });
+  if (candidates.length < 2) return [];
+
+  const byPrefix = new Map<string, { num: number; tex: THREE.Texture }[]>();
+  for (const c of candidates) {
+    const stem = c.name.replace(/\.[^.]+$/, '').trim();
+    const m = stem.match(/^(.*?)(\d+)$/);
+    if (!m) continue;
+    const prefix = m[1].toLowerCase();
+    const num = Number(m[2]);
+    if (!Number.isFinite(num)) continue;
+    const list = byPrefix.get(prefix) || [];
+    list.push({ num, tex: c.threeTex });
+    byPrefix.set(prefix, list);
+  }
+
+  let best: THREE.Texture[] = [];
+  for (const list of byPrefix.values()) {
+    if (list.length < 2) continue;
+    list.sort((a, b) => a.num - b.num);
+    // Find longest consecutive run (n, n+1, n+2, ...)
+    let runStart = 0;
+    for (let i = 1; i <= list.length; i++) {
+      const isConsec = i < list.length && list[i].num - list[i - 1].num === 1;
+      if (!isConsec) {
+        const runLen = i - runStart;
+        if (runLen >= 2 && runLen > best.length) {
+          best = list.slice(runStart, i).map((x) => x.tex);
+        }
+        runStart = i;
+      }
+    }
+  }
+  return best;
+}
+
 export function disposeObject3D(root: THREE.Object3D): void {
   root.traverse((obj) => {
     if (
@@ -160,6 +202,8 @@ async function buildSingleEffect(
     let mixer: THREE.AnimationMixer | null = null;
     let archiveOut: SingleEffectResult['archive'];
     const matsToAnimate: EffectMaterial[] = [];
+    let seqFrames: THREE.Texture[] = [];
+    let lastFrameIdx = -1;
     const blendCfg = getBlending(info.db, info.ab);
     const baseColor = new THREE.Color(
       clamp01(info.c[0]),
@@ -173,6 +217,7 @@ async function buildSingleEffect(
       const archive = await store.loadArchive(mkey);
       if (archive?.meshBytes) {
         archiveOut = { key: mkey, data: archive };
+        seqFrames = extractSequentialFrames(archive.textures);
         const texMap = new Map(archive.textures.map((t) => [t.name, t.threeTex]));
         const parsed = buildThreeFromX(
           archive.meshBytes,
@@ -292,7 +337,20 @@ async function buildSingleEffect(
       },
       update: (dt, totalTime) => {
         if (mixer) mixer.update(dt * animSpeed);
-        if (info.tv !== 0) {
+        if (seqFrames.length >= 2) {
+          const fps = info.tv >= 2 ? Math.min(60, info.tv) : 12;
+          const frameIdx = Math.floor(totalTime * fps) % seqFrames.length;
+          if (frameIdx !== lastFrameIdx) {
+            lastFrameIdx = frameIdx;
+            const nextTex = seqFrames[frameIdx];
+            for (const m of matsToAnimate) {
+              if (!m.userData.isSkinModded && m.map !== nextTex) {
+                m.map = nextTex;
+                m.needsUpdate = true;
+              }
+            }
+          }
+        } else if (info.tv !== 0) {
           for (const m of matsToAnimate) {
             if (m.map) {
               m.map.offset.y = (totalTime * info.tv * 0.15) % 1;
@@ -375,8 +433,11 @@ async function buildSingleEffect(
 
   if (info.t === 2) {
     // ParticleSystem
-    const texName = info.tx[0] || '';
-    const tex = (texName ? await store.loadSpriteTexture(texName) : null) ?? getFallbackGlowTexture();
+    const loadedPartTexs = (
+      await Promise.all(info.tx.map((tn) => (tn ? store.loadSpriteTexture(tn) : Promise.resolve(null))))
+    ).filter((t): t is THREE.Texture => Boolean(t));
+    const tex = loadedPartTexs[0] ?? getFallbackGlowTexture();
+    let lastPartFrame = 0;
     const blendCfg = getBlending(info.db, 1);
     const maxParticles = Math.max(12, Math.min(180, info.cnt * 4));
     const positions = new Float32Array(maxParticles * 3);
@@ -458,7 +519,16 @@ async function buildSingleEffect(
       resetColor: () => {
         partHandle.setColor(defaultHex);
       },
-      update: (dt, _totalTime, windDriftSpeed) => {
+      update: (dt, totalTime, windDriftSpeed) => {
+        if (loadedPartTexs.length >= 2) {
+          const fps = info.tk > 0.01 ? Math.min(30, 1 / info.tk) : 12;
+          const fIdx = Math.floor(totalTime * fps) % loadedPartTexs.length;
+          if (fIdx !== lastPartFrame) {
+            lastPartFrame = fIdx;
+            mat.map = loadedPartTexs[fIdx];
+            mat.needsUpdate = true;
+          }
+        }
         const posAttr = geom.getAttribute('position') as THREE.BufferAttribute;
         const colAttr = geom.getAttribute('color') as THREE.BufferAttribute;
         for (let i = 0; i < maxParticles; i++) {
@@ -493,8 +563,11 @@ async function buildSingleEffect(
   }
 
   // info.t === 3: TraceAni: Crossed ribbon trail
-  const texName = info.tx[0] || '';
-  const tex = (texName ? await store.loadSpriteTexture(texName) : null) ?? getFallbackGlowTexture();
+  const loadedTraceTexs = (
+    await Promise.all(info.tx.map((tn) => (tn ? store.loadSpriteTexture(tn) : Promise.resolve(null))))
+  ).filter((t): t is THREE.Texture => Boolean(t));
+  const tex = loadedTraceTexs[0] ?? getFallbackGlowTexture();
+  let lastTraceFrame = 0;
   const blendCfg = getBlending(info.db, info.ab);
   const segs = Math.max(6, Math.min(32, info.nt > 1 ? info.nt : 12));
   const halfSize = Math.max(0.15, Math.min(8, info.hs > 0 ? info.hs : 0.6));
@@ -569,7 +642,16 @@ async function buildSingleEffect(
     resetColor: () => {
       traceHandle.setColor('#ffffff');
     },
-    update: (dt, _totalTime, windDriftSpeed) => {
+    update: (dt, totalTime, windDriftSpeed) => {
+      if (loadedTraceTexs.length >= 2) {
+        const fps = info.ct > 0.01 ? Math.min(30, 1 / info.ct) : 12;
+        const fIdx = Math.floor(totalTime * fps) % loadedTraceTexs.length;
+        if (fIdx !== lastTraceFrame) {
+          lastTraceFrame = fIdx;
+          mat.map = loadedTraceTexs[fIdx];
+          mat.needsUpdate = true;
+        }
+      }
       effGroup.getWorldPosition(worldPosNow);
       if (!hasPrev) {
         prevWorldPos.copy(worldPosNow);

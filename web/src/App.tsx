@@ -748,6 +748,7 @@ export function App() {
     const mats = matsBySlotRef.current.get(slotKey) || [];
     for (const m of mats) {
       m.map = threeTex;
+      m.userData.isSkinModded = true;
       m.needsUpdate = true;
     }
     setTextureSlots((prev) =>
@@ -790,6 +791,7 @@ export function App() {
       const mats = matsBySlotRef.current.get(slotKey) || [];
       for (const m of mats) {
         m.map = orig.threeTex;
+        m.userData.isSkinModded = false;
         m.needsUpdate = true;
       }
       setTextureSlots((prev) =>
