@@ -546,7 +546,7 @@ async function buildSingleEffect(
           p.vy -= grav * dt * 0.25;
           p.x += p.vx * dt;
           p.y += p.vy * dt;
-          p.z += (p.vz + windDriftSpeed * 0.45) * dt;
+          p.z += (p.vz - windDriftSpeed * 0.45) * dt;
 
           const tNorm = p.age / p.life;
           const fadeIn = Math.min(1, tNorm * 8);
@@ -583,7 +583,7 @@ async function buildSingleEffect(
 
   const history: THREE.Vector3[] = [];
   for (let i = 0; i < segs; i++) {
-    history.push(new THREE.Vector3(0, 0, i * halfSize * 1.4));
+    history.push(new THREE.Vector3(0, 0, -i * halfSize * 1.4));
   }
 
   const vertsPerRibbon = segs * 2;
@@ -673,7 +673,7 @@ async function buildSingleEffect(
       const drift = windDriftSpeed * dt;
       for (let i = segs - 1; i >= 1; i--) {
         history[i].copy(history[i - 1]).sub(moveDelta);
-        history[i].z += drift;
+        history[i].z -= drift;
       }
       history[0].set(0, 0, 0);
 

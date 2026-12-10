@@ -315,11 +315,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           }
         }
 
-        // Fire sequence motion
+        // Fire sequence motion (+Z forward after DirectX LH -> Three.js RH Z-negation)
         if (st.firePhase === 'bullet') {
-          stage.position.set(0, 0, -st.fireProgress * 75);
+          stage.position.set(0, 0, st.fireProgress * 75);
         } else if (st.firePhase === 'hit') {
-          stage.position.set(0, 0, -75);
+          stage.position.set(0, 0, 75);
         } else {
           stage.position.set(0, 0, 0);
         }
@@ -334,9 +334,9 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
         if (st.mountedWeaponGroup) {
           if (st.mountedFirePhase === 'bullet') {
-            st.mountedWeaponGroup.position.set(0, 0, -st.mountedFireProgress * 75);
+            st.mountedWeaponGroup.position.set(0, 0, st.mountedFireProgress * 75);
           } else if (st.mountedFirePhase === 'hit') {
-            st.mountedWeaponGroup.position.set(0, 0, -75);
+            st.mountedWeaponGroup.position.set(0, 0, 75);
           } else {
             st.mountedWeaponGroup.position.set(0, 0, 0);
           }
