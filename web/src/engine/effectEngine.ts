@@ -107,11 +107,15 @@ function getFallbackGlowTexture(): THREE.Texture {
   return tex;
 }
 
-function getBlending(destBlend: number, alphaBlend = 1, srcBlend = 0): {
+export function getBlending(destBlend: number, alphaBlend = 1, srcBlend = 0): {
   blending: THREE.Blending;
   transparent: boolean;
   depthWrite: boolean;
 } {
+  if (destBlend === 3 && (srcBlend === 1 || srcBlend === 8 || srcBlend === 9)) {
+    // Multiplicative aura/shadow blend (white corners become transparent, dark center tints)
+    return { blending: THREE.MultiplyBlending, transparent: true, depthWrite: false };
+  }
   if (
     destBlend === 2 ||
     destBlend === 3 ||
@@ -164,7 +168,8 @@ async function buildSingleEffect(
   store: AssetStore,
   bcName: string,
   link: ObjectEffectLink,
-  idx: number
+  idx: number,
+  depth = 0
 ): Promise<SingleEffectResult> {
   const effKey = link.n.replace(/\.eff$/i, '').trim();
   const info = store.effectInfo[effKey] ?? null;
@@ -213,14 +218,16 @@ async function buildSingleEffect(
     const matsToAnimate: EffectMaterial[] = [];
     let seqFrames: THREE.Texture[] = [];
     let lastFrameIdx = -1;
-    const blendCfg = getBlending(info.db, info.ab);
+    const blendCfg = getBlending(info.db, info.ab, info.sb);
     const baseColor = new THREE.Color(
       clamp01(info.c[0]),
       clamp01(info.c[1]),
       clamp01(info.c[2])
     );
     const baseAlpha = clamp01(info.c[3]);
-    const isAdditive = info.db === 2;
+    const useUnlitBlend =
+      blendCfg.blending === THREE.AdditiveBlending ||
+      blendCfg.blending === THREE.MultiplyBlending;
 
     if (mkey) {
       const archive = await store.loadArchive(mkey);
@@ -247,16 +254,16 @@ async function buildSingleEffect(
           for (const m of origArr) {
             if (!(m instanceof THREE.MeshStandardMaterial)) continue;
 
-            if (isAdditive) {
-              // Additive glow (D3DBLEND_ONE): use unlit MeshBasicMaterial so black RGB pixels
-              // add (0,0,0) and stay transparent instead of solid flat emissive white rectangles.
+            if (useUnlitBlend) {
+              // Additive or Multiplicative blend: use unlit MeshBasicMaterial so lighting/emissive
+              // doesn't turn transparent corners into opaque glowing/white rectangles.
               const basic = new THREE.MeshBasicMaterial({
                 name: m.name,
                 map: m.map,
                 color: baseColor,
                 transparent: true,
                 opacity: baseAlpha > 0.05 ? baseAlpha : 1,
-                blending: THREE.AdditiveBlending,
+                blending: blendCfg.blending,
                 depthWrite: false,
                 side: THREE.DoubleSide,
               });
@@ -435,7 +442,70 @@ async function buildSingleEffect(
   }
 
   if (info.t === 2) {
-    // ParticleSystem
+    // ParticleSystem (supports nested ObjectAni .eff references like 06512220.eff)
+    const nestedEffNames =
+      depth < 2
+        ? info.tx
+            .filter((tn) => Boolean(tn) && tn.toLowerCase().endsWith('.eff'))
+            .filter((tn) => {
+              const k = tn.replace(/\.eff$/i, '').trim();
+              return store.effectInfo[k]?.t === 0;
+            })
+        : [];
+
+    if (nestedEffNames.length > 0) {
+      const childResults = await Promise.all(
+        nestedEffNames.map((n, cIdx) =>
+          buildSingleEffect(
+            store,
+            `${bcName}:${idx}:nested`,
+            { t: 0, n, p: [0, 0, 0], tg: [0, 0, 1] },
+            cIdx,
+            depth + 1
+          )
+        )
+      );
+      for (const cr of childResults) {
+        effGroup.add(cr.handle.group);
+        texSlots.push(...cr.texSlots);
+        for (const [k, mats] of cr.materialsBySlot) {
+          materialsBySlot.set(k, [...(materialsBySlot.get(k) || []), ...mats]);
+        }
+      }
+      const firstChild = childResults[0]?.handle;
+      const defaultHex = firstChild?.defaultColorHex ?? '#ffffff';
+      const nestedHandle: ActiveEffectHandle = {
+        uid,
+        link,
+        info,
+        typeLabel: 'Particle',
+        group: effGroup,
+        visible: true,
+        defaultColorHex: defaultHex,
+        currentColorHex: defaultHex,
+        setColor: (hex: string) => {
+          for (const cr of childResults) cr.handle.setColor(hex);
+          nestedHandle.currentColorHex = hex;
+        },
+        resetColor: () => {
+          for (const cr of childResults) cr.handle.resetColor();
+          nestedHandle.currentColorHex = defaultHex;
+        },
+        update: (dt, totalTime, windDriftSpeed) => {
+          for (const cr of childResults) cr.handle.update(dt, totalTime, windDriftSpeed);
+        },
+        dispose: () => {
+          for (const cr of childResults) cr.handle.dispose();
+        },
+      };
+      return {
+        handle: nestedHandle,
+        texSlots,
+        materialsBySlot,
+        archive: childResults.find((c) => c.archive)?.archive,
+      };
+    }
+
     const loadedPartTexs = (
       await Promise.all(info.tx.map((tn) => (tn ? store.loadSpriteTexture(tn) : Promise.resolve(null))))
     ).filter((t): t is THREE.Texture => Boolean(t));
@@ -604,11 +674,11 @@ async function buildSingleEffect(
   for (let c = 0; c < nCross; c++) {
     const vBase = c * vertsPerRibbon;
     for (let s = 0; s < segs; s++) {
-      const u = s / (segs - 1);
-      uvs[(vBase + s * 2) * 2] = u;
-      uvs[(vBase + s * 2) * 2 + 1] = 0;
-      uvs[(vBase + s * 2 + 1) * 2] = u;
-      uvs[(vBase + s * 2 + 1) * 2 + 1] = 1;
+      const v = 0.01 + (s / (segs - 1)) * 0.98;
+      uvs[(vBase + s * 2) * 2] = 0.01;
+      uvs[(vBase + s * 2) * 2 + 1] = v;
+      uvs[(vBase + s * 2 + 1) * 2] = 0.99;
+      uvs[(vBase + s * 2 + 1) * 2 + 1] = v;
       if (s < segs - 1) {
         const a = vBase + s * 2;
         const b = a + 1;

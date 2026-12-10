@@ -58,15 +58,25 @@ interface Viewport3DProps {
   onDropObjFile?: (file: File) => void;
 }
 
-type LightPreset = 'hangar' | 'space' | 'bright' | 'sunset' | 'neon' | 'emerald';
+type LightPreset =
+  | 'hangar'
+  | 'pitch'
+  | 'daylight'
+  | 'white'
+  | 'neutral'
+  | 'sunset'
+  | 'neon'
+  | 'emerald';
 
 const LIGHT_PRESETS: { id: LightPreset; label: string }[] = [
-  { id: 'hangar', label: 'Hangar' },
-  { id: 'space', label: 'Space' },
-  { id: 'bright', label: 'Studio' },
-  { id: 'sunset', label: 'Sunset' },
-  { id: 'neon', label: 'Cyber Neon' },
-  { id: 'emerald', label: 'Emerald' },
+  { id: 'hangar', label: 'Hangar Tối' },
+  { id: 'pitch', label: 'Đen Tuyệt Đối' },
+  { id: 'daylight', label: 'Trời Sáng' },
+  { id: 'white', label: 'Nền Trắng' },
+  { id: 'neutral', label: 'Xám Trung Tính' },
+  { id: 'sunset', label: 'Hoàng Hôn' },
+  { id: 'neon', label: 'Tím Neon' },
+  { id: 'emerald', label: 'Xanh Rừng' },
 ];
 
 export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
@@ -117,7 +127,6 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
     const bloomPassRef = useRef<UnrealBloomPass | null>(null);
     const rootStageRef = useRef<THREE.Group | null>(null);
     const gridRef = useRef<THREE.GridHelper | null>(null);
-    const starsRef = useRef<THREE.Points | null>(null);
     const lightsRef = useRef<{
       hemi: THREE.HemisphereLight;
       key: THREE.DirectionalLight;
@@ -125,7 +134,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
     } | null>(null);
 
     const animClockRef = useRef(0);
-    const hasInitialFitRef = useRef(false);
+    const lastFitModelIdRef = useRef<string>('');
+    const prevGroupsRef = useRef<{ m: THREE.Group | null; e: THREE.Group | null }>({
+      m: null,
+      e: null,
+    });
+    const keysPressedRef = useRef<Set<string>>(new Set());
     const stateRef = useRef({
       playing,
       speed,
@@ -179,12 +193,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       }
       const center = box.getCenter(new THREE.Vector3());
       const sphere = box.getBoundingSphere(new THREE.Sphere());
-      const radius = Math.max(2, Math.min(400, sphere.radius));
+      const radius = Math.max(2, sphere.radius);
       const dist = radius * 2.55;
       ctrl.target.copy(center);
       cam.position.set(center.x + dist * 0.65, center.y + dist * 0.35, center.z + dist * 0.85);
-      cam.near = Math.max(0.05, radius * 0.005);
-      cam.far = Math.max(2000, radius * 80);
+      cam.near = Math.max(0.1, radius * 0.002);
+      cam.far = Math.max(20000, radius * 100);
       cam.updateProjectionMatrix();
       ctrl.update();
     };
@@ -213,7 +227,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
       const w = container.clientWidth || 800;
       const h = container.clientHeight || 600;
-      const camera = new THREE.PerspectiveCamera(45, w / h, 0.1, 4000);
+      const camera = new THREE.PerspectiveCamera(45, w / h, 0.1, 50000);
       camera.position.set(18, 12, 26);
       cameraRef.current = camera;
 
@@ -258,26 +272,44 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       scene.add(grid);
       gridRef.current = grid;
 
-      // Subtle starfield
-      const starPos = new Float32Array(900 * 3);
-      for (let i = 0; i < 900; i++) {
-        const r = 350 + Math.random() * 550;
-        const th = Math.random() * Math.PI * 2;
-        const ph = Math.acos(2 * Math.random() - 1);
-        starPos[i * 3] = r * Math.sin(ph) * Math.cos(th);
-        starPos[i * 3 + 1] = r * Math.sin(ph) * Math.sin(th);
-        starPos[i * 3 + 2] = r * Math.cos(ph);
-      }
-      const starGeo = new THREE.BufferGeometry();
-      starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
-      const starMat = new THREE.PointsMaterial({ color: '#93c5fd', size: 1.4, transparent: true, opacity: 0.55 });
-      const stars = new THREE.Points(starGeo, starMat);
-      scene.add(stars);
-      starsRef.current = stars;
-
       const stage = new THREE.Group();
       scene.add(stage);
       rootStageRef.current = stage;
+
+      const onKeyDown = (e: KeyboardEvent) => {
+        const tag = (document.activeElement as HTMLElement | null)?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+        const k = e.key.toLowerCase();
+        if (
+          k === 'w' ||
+          k === 'a' ||
+          k === 's' ||
+          k === 'd' ||
+          k === 'q' ||
+          k === 'e' ||
+          k === 'shift' ||
+          k === 'arrowup' ||
+          k === 'arrowdown' ||
+          k === 'arrowleft' ||
+          k === 'arrowright'
+        ) {
+          keysPressedRef.current.add(k);
+        }
+      };
+      const onKeyUp = (e: KeyboardEvent) => {
+        keysPressedRef.current.delete(e.key.toLowerCase());
+      };
+      const onWindowBlur = () => {
+        keysPressedRef.current.clear();
+      };
+      window.addEventListener('keydown', onKeyDown);
+      window.addEventListener('keyup', onKeyUp);
+      window.addEventListener('blur', onWindowBlur);
+
+      const moveFwd = new THREE.Vector3();
+      const moveRight = new THREE.Vector3();
+      const moveUp = new THREE.Vector3(0, 1, 0);
+      const moveDelta = new THREE.Vector3();
 
       const ro = new ResizeObserver((entries) => {
         const rect = entries[0]?.contentRect;
@@ -358,7 +390,33 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           }
         }
 
+        // WASD / QE / Arrow-key 3D movement
+        const keys = keysPressedRef.current;
+        if (keys.size > 0) {
+          camera.getWorldDirection(moveFwd).normalize();
+          moveRight.crossVectors(moveFwd, camera.up).normalize();
+          moveDelta.set(0, 0, 0);
+          if (keys.has('w') || keys.has('arrowup')) moveDelta.add(moveFwd);
+          if (keys.has('s') || keys.has('arrowdown')) moveDelta.sub(moveFwd);
+          if (keys.has('d') || keys.has('arrowright')) moveDelta.add(moveRight);
+          if (keys.has('a') || keys.has('arrowleft')) moveDelta.sub(moveRight);
+          if (keys.has('e')) moveDelta.add(moveUp);
+          if (keys.has('q')) moveDelta.sub(moveUp);
+          if (moveDelta.lengthSq() > 0) {
+            const dist = camera.position.distanceTo(controls.target);
+            const speed = Math.max(12, dist * 0.85) * rawDt * (keys.has('shift') ? 2 : 1);
+            moveDelta.normalize().multiplyScalar(speed);
+            camera.position.add(moveDelta);
+            controls.target.add(moveDelta);
+          }
+        }
+
         controls.update();
+        const camDist = camera.position.distanceTo(controls.target);
+        if (camDist * 12 > camera.far) {
+          camera.far = camDist * 12;
+          camera.updateProjectionMatrix();
+        }
         if (st.bloomEnabled) {
           composer.render();
         } else {
@@ -369,10 +427,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
       return () => {
         cancelAnimationFrame(rafId);
+        window.removeEventListener('keydown', onKeyDown);
+        window.removeEventListener('keyup', onKeyUp);
+        window.removeEventListener('blur', onWindowBlur);
         ro.disconnect();
         controls.dispose();
-        starGeo.dispose();
-        starMat.dispose();
         composer.dispose();
         renderer.dispose();
         if (renderer.domElement.parentNode === container) {
@@ -382,6 +441,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
     }, []);
 
     // Attach current modelGroup, effectGroup, and mountedWeaponGroup to stage
+    // Reset camera angle & zoom ONLY when switching to a different modelId after its groups load
     useEffect(() => {
       const stage = rootStageRef.current;
       if (!stage) return;
@@ -389,11 +449,21 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       if (modelGroup) stage.add(modelGroup);
       if (effectGroup) stage.add(effectGroup);
       if (mountedWeaponGroup) stage.add(mountedWeaponGroup);
-      if (!hasInitialFitRef.current && (modelGroup || effectGroup || mountedWeaponGroup)) {
-        hasInitialFitRef.current = true;
+
+      const groupUpdated =
+        modelGroup !== prevGroupsRef.current.m || effectGroup !== prevGroupsRef.current.e;
+      prevGroupsRef.current = { m: modelGroup, e: effectGroup };
+
+      if (
+        modelId &&
+        modelId !== lastFitModelIdRef.current &&
+        groupUpdated &&
+        (modelGroup || effectGroup || mountedWeaponGroup)
+      ) {
+        lastFitModelIdRef.current = modelId;
         fitCamera();
       }
-    }, [modelGroup, effectGroup, mountedWeaponGroup]);
+    }, [modelId, modelGroup, effectGroup, mountedWeaponGroup]);
 
     // Sync bloom strength
     useEffect(() => {
@@ -422,66 +492,116 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       });
     }, [wireframe, modelGroup]);
 
-    // Sync lighting preset
+    // Sync lighting & background preset across high-contrast conditions
     useEffect(() => {
       const l = lightsRef.current;
       const sc = sceneRef.current;
       if (!l || !sc) return;
-      if (lightPreset === 'hangar') {
-        sc.background = new THREE.Color('#060a14');
-        l.hemi.color.set('#b8d4ff');
-        l.hemi.groundColor.set('#1e293b');
-        l.hemi.intensity = 1.35;
-        l.key.color.set('#ffffff');
-        l.key.intensity = 2.1;
-        l.rim.color.set('#38bdf8');
-        l.rim.intensity = 1.15;
-      } else if (lightPreset === 'space') {
-        sc.background = new THREE.Color('#020409');
-        l.hemi.color.set('#93c5fd');
-        l.hemi.groundColor.set('#090d16');
-        l.hemi.intensity = 0.65;
-        l.key.color.set('#ffffff');
-        l.key.intensity = 2.4;
-        l.rim.color.set('#60a5fa');
-        l.rim.intensity = 1.4;
-      } else if (lightPreset === 'sunset') {
-        sc.background = new THREE.Color('#1c1018');
-        l.hemi.color.set('#fed7aa');
-        l.hemi.groundColor.set('#3b1d2e');
-        l.hemi.intensity = 1.3;
-        l.key.color.set('#fb923c');
-        l.key.intensity = 2.5;
-        l.rim.color.set('#f43f5e');
-        l.rim.intensity = 1.5;
-      } else if (lightPreset === 'neon') {
-        sc.background = new THREE.Color('#09051a');
-        l.hemi.color.set('#e879f9');
-        l.hemi.groundColor.set('#1e1b4b');
-        l.hemi.intensity = 1.1;
-        l.key.color.set('#38bdf8');
-        l.key.intensity = 2.2;
-        l.rim.color.set('#f472b6');
-        l.rim.intensity = 1.8;
-      } else if (lightPreset === 'emerald') {
-        sc.background = new THREE.Color('#041512');
-        l.hemi.color.set('#a7f3d0');
-        l.hemi.groundColor.set('#062c24');
-        l.hemi.intensity = 1.3;
-        l.key.color.set('#6ee7b7');
-        l.key.intensity = 2.2;
-        l.rim.color.set('#22d3ee');
-        l.rim.intensity = 1.3;
-      } else {
-        sc.background = new THREE.Color('#182236');
-        l.hemi.color.set('#f8fafc');
-        l.hemi.groundColor.set('#475569');
-        l.hemi.intensity = 2.2;
-        l.key.color.set('#ffffff');
-        l.key.intensity = 2.6;
-        l.rim.color.set('#bae6fd');
-        l.rim.intensity = 0.9;
-      }
+
+      const presets: Record<
+        LightPreset,
+        {
+          bg: string;
+          hemiColor: string;
+          hemiGround: string;
+          hemiInt: number;
+          keyColor: string;
+          keyInt: number;
+          rimColor: string;
+          rimInt: number;
+        }
+      > = {
+        hangar: {
+          bg: '#0b1220',
+          hemiColor: '#b8d4ff',
+          hemiGround: '#1e293b',
+          hemiInt: 1.35,
+          keyColor: '#ffffff',
+          keyInt: 2.1,
+          rimColor: '#38bdf8',
+          rimInt: 1.15,
+        },
+        pitch: {
+          bg: '#000000',
+          hemiColor: '#94a3b8',
+          hemiGround: '#09090b',
+          hemiInt: 0.75,
+          keyColor: '#ffffff',
+          keyInt: 2.2,
+          rimColor: '#60a5fa',
+          rimInt: 1.3,
+        },
+        daylight: {
+          bg: '#87ceeb',
+          hemiColor: '#f0f9ff',
+          hemiGround: '#64748b',
+          hemiInt: 2.1,
+          keyColor: '#fff7ed',
+          keyInt: 2.8,
+          rimColor: '#7dd3fc',
+          rimInt: 1.0,
+        },
+        white: {
+          bg: '#e5e7eb',
+          hemiColor: '#ffffff',
+          hemiGround: '#9ca3af',
+          hemiInt: 2.3,
+          keyColor: '#ffffff',
+          keyInt: 2.4,
+          rimColor: '#cbd5e1',
+          rimInt: 0.9,
+        },
+        neutral: {
+          bg: '#4b5563',
+          hemiColor: '#f3f4f6',
+          hemiGround: '#374151',
+          hemiInt: 1.7,
+          keyColor: '#ffffff',
+          keyInt: 2.2,
+          rimColor: '#93c5fd',
+          rimInt: 1.0,
+        },
+        sunset: {
+          bg: '#3b1518',
+          hemiColor: '#fed7aa',
+          hemiGround: '#451a1d',
+          hemiInt: 1.4,
+          keyColor: '#fb923c',
+          keyInt: 2.6,
+          rimColor: '#f43f5e',
+          rimInt: 1.6,
+        },
+        neon: {
+          bg: '#16082b',
+          hemiColor: '#e879f9',
+          hemiGround: '#1e1b4b',
+          hemiInt: 1.2,
+          keyColor: '#38bdf8',
+          keyInt: 2.3,
+          rimColor: '#f472b6',
+          rimInt: 1.9,
+        },
+        emerald: {
+          bg: '#06241b',
+          hemiColor: '#a7f3d0',
+          hemiGround: '#064e3b',
+          hemiInt: 1.4,
+          keyColor: '#6ee7b7',
+          keyInt: 2.2,
+          rimColor: '#22d3ee',
+          rimInt: 1.35,
+        },
+      };
+
+      const cfg = presets[lightPreset];
+      sc.background = new THREE.Color(cfg.bg);
+      l.hemi.color.set(cfg.hemiColor);
+      l.hemi.groundColor.set(cfg.hemiGround);
+      l.hemi.intensity = cfg.hemiInt;
+      l.key.color.set(cfg.keyColor);
+      l.key.intensity = cfg.keyInt;
+      l.rim.color.set(cfg.rimColor);
+      l.rim.intensity = cfg.rimInt;
     }, [lightPreset]);
 
     return (
@@ -548,6 +668,9 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               </span>
             )}
             <span>{fps} FPS</span>
+          </div>
+          <div style={{ fontSize: 10, color: 'rgba(148, 163, 184, 0.8)' }}>
+            WASD / QE (+Shift): Di chuyển 3D · Chuột trái: Xoay · Chuột phải: Pan
           </div>
           {firePhase !== 'idle' && (
             <div style={{ fontSize: 11, color: '#fcd34d', fontWeight: 600 }}>

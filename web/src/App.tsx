@@ -8,6 +8,7 @@ import {
   buildEffectsForBodyCondition,
   disposeObject3D,
   EffectMaterial,
+  getBlending,
 } from './engine/effectEngine';
 import {
   applyColorFilterToUrl,
@@ -279,6 +280,57 @@ export function App() {
               archive.textures.map((t) => t.name),
               (n) => texMap.get(n) ?? null
             );
+            const replacedMap = new Map<THREE.Material, EffectMaterial>();
+            if (isEffStandalone || entry.c === 'effect') {
+              const einfo = store.effectInfo[cleanId];
+              const blendCfg =
+                einfo && einfo.t === 0
+                  ? getBlending(einfo.db, einfo.ab, einfo.sb)
+                  : { blending: THREE.AdditiveBlending, transparent: true, depthWrite: false };
+              if (
+                blendCfg.blending === THREE.AdditiveBlending ||
+                blendCfg.blending === THREE.MultiplyBlending
+              ) {
+                const useInfoColor =
+                  einfo && einfo.t === 0 && einfo.c[0] + einfo.c[1] + einfo.c[2] > 0.05;
+                const col = useInfoColor
+                  ? new THREE.Color(
+                      Math.min(1, Math.max(0, einfo.c[0])),
+                      Math.min(1, Math.max(0, einfo.c[1])),
+                      Math.min(1, Math.max(0, einfo.c[2]))
+                    )
+                  : new THREE.Color(1, 1, 1);
+                const alpha =
+                  einfo && einfo.t === 0 && einfo.c[3] > 0.05 ? Math.min(1, einfo.c[3]) : 1;
+
+                parsed.group.traverse((obj) => {
+                  if (!(obj instanceof THREE.Mesh)) return;
+                  const origArr = Array.isArray(obj.material) ? obj.material : [obj.material];
+                  const nextArr: EffectMaterial[] = [];
+                  for (const m of origArr) {
+                    if (!(m instanceof THREE.MeshStandardMaterial)) continue;
+                    const basic = new THREE.MeshBasicMaterial({
+                      name: m.name,
+                      map: m.map,
+                      color: col,
+                      transparent: true,
+                      opacity: alpha,
+                      blending: blendCfg.blending,
+                      depthWrite: false,
+                      side: THREE.DoubleSide,
+                    });
+                    basic.userData = { ...m.userData };
+                    replacedMap.set(m, basic);
+                    nextArr.push(basic);
+                    m.dispose();
+                  }
+                  if (nextArr.length > 0) {
+                    obj.material = Array.isArray(obj.material) ? nextArr : nextArr[0];
+                  }
+                });
+              }
+            }
+
             nextGroup = parsed.group;
             nextStats = parsed.stats;
             if (parsed.clips.length > 0) {
@@ -289,7 +341,8 @@ export function App() {
             }
             for (const t of archive.textures) {
               const slotKey = `${modelKey}:${t.name}`;
-              const mats = parsed.textureMaterials.get(t.name) || [];
+              const origMats = parsed.textureMaterials.get(t.name) || [];
+              const mats = origMats.map((m) => replacedMap.get(m) ?? m);
               mainMatsBySlotRef.current.set(slotKey, mats);
               mainTexSlotsRef.current.push({
                 slotKey,
