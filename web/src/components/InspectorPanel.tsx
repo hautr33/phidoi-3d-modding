@@ -32,6 +32,7 @@ interface InspectorPanelProps {
   effectHandles: ActiveEffectHandle[];
   onToggleEffect: (uid: string) => void;
   onChangeEffectColor: (uid: string, hex: string) => void;
+  onChangeEffectAlpha: (uid: string, alpha: number) => void;
   onResetEffectColor: (uid: string) => void;
   onPlaySound: (wavName: string) => void;
   weaponHardpoints: ObjectEffectLink[];
@@ -67,6 +68,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   effectHandles,
   onToggleEffect,
   onChangeEffectColor,
+  onChangeEffectAlpha,
   onResetEffectColor,
   onPlaySound,
   weaponHardpoints,
@@ -356,6 +358,43 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                             <span>Tex: {info.tx[0]}</span>
                           )}
                         </div>
+
+                        {h.setAlpha && (
+                          <label
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 8,
+                              fontSize: 11,
+                              color: 'var(--text-dim)',
+                              marginTop: 2,
+                            }}
+                          >
+                            <span style={{ minWidth: 68 }}>
+                              Alpha {Math.round((h.currentAlpha ?? 1) * 100)}%
+                            </span>
+                            <input
+                              type="range"
+                              min={0}
+                              max={1}
+                              step={0.05}
+                              value={h.currentAlpha ?? 1}
+                              onChange={(e) => onChangeEffectAlpha(h.uid, Number(e.target.value))}
+                              style={{ flex: 1, cursor: 'pointer' }}
+                            />
+                            {h.defaultAlpha !== undefined &&
+                              Math.abs((h.currentAlpha ?? h.defaultAlpha) - h.defaultAlpha) > 0.01 && (
+                                <button
+                                  className="btn btn-sm"
+                                  style={{ padding: '1px 5px', fontSize: 10 }}
+                                  onClick={() => onChangeEffectAlpha(h.uid, h.defaultAlpha!)}
+                                  title="Khôi phục alpha gốc"
+                                >
+                                  <RotateCcw size={10} />
+                                </button>
+                              )}
+                          </label>
+                        )}
                       </div>
                     );
                   })}

@@ -529,6 +529,15 @@ export function App() {
     );
   };
 
+  const handleChangeEffectAlpha = (uid: string, alpha: number) => {
+    setEffectHandles((prev) =>
+      prev.map((h) => {
+        if (h.uid === uid) h.setAlpha?.(alpha);
+        return h;
+      })
+    );
+  };
+
   const handleResetEffectColor = (uid: string) => {
     setEffectHandles((prev) =>
       prev.map((h) => {
@@ -1001,6 +1010,7 @@ export function App() {
             effectHandles={effectHandles}
             onToggleEffect={handleToggleEffect}
             onChangeEffectColor={handleChangeEffectColor}
+            onChangeEffectAlpha={handleChangeEffectAlpha}
             onResetEffectColor={handleResetEffectColor}
             onPlaySound={(wav) => void playSoundName(wav)}
             weaponHardpoints={weaponHardpoints}

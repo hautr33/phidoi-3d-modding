@@ -19,7 +19,10 @@ export interface ActiveEffectHandle {
   visible: boolean;
   defaultColorHex: string;
   currentColorHex: string;
+  defaultAlpha?: number;
+  currentAlpha?: number;
   setColor: (hex: string) => void;
+  setAlpha?: (alpha: number) => void;
   resetColor: () => void;
   update: (dt: number, totalTime: number, windDriftSpeed: number) => void;
   dispose: () => void;
@@ -435,7 +438,7 @@ async function buildSingleEffect(
     const blendCfg = getBlending(info.db, 1);
     const maxParticles = Math.max(12, Math.min(180, info.cnt * 4));
     const positions = new Float32Array(maxParticles * 3);
-    const colors = new Float32Array(maxParticles * 3);
+    const colors = new Float32Array(maxParticles * 4);
 
     interface PState {
       x: number; y: number; z: number;
@@ -469,15 +472,18 @@ async function buildSingleEffect(
 
     const geom = new THREE.BufferGeometry();
     geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geom.setAttribute('color', new THREE.BufferAttribute(colors, 4));
 
     const pSize = Math.max(0.6, Math.min(24, info.sz > 0.05 ? info.sz * 1.4 : 2.2));
+    const defaultAlpha = clamp01(info.c[3]) > 0.01 ? clamp01(info.c[3]) : 0.92;
+    let baseAlpha = defaultAlpha;
     const mat = new THREE.PointsMaterial({
       size: pSize,
       map: tex,
       vertexColors: true,
       transparent: true,
-      opacity: 0.92,
+      opacity: 1,
+      alphaTest: 0.005,
       blending: blendCfg.blending,
       depthWrite: false,
       sizeAttenuation: true,
@@ -503,12 +509,18 @@ async function buildSingleEffect(
       visible: true,
       defaultColorHex: defaultHex,
       currentColorHex: defaultHex,
+      defaultAlpha,
+      currentAlpha: defaultAlpha,
       setColor: (hex: string) => {
         pColor.set(hex);
         r0 = pColor.r;
         g0 = pColor.g;
         b0 = pColor.b;
         partHandle.currentColorHex = hex;
+      },
+      setAlpha: (alpha: number) => {
+        baseAlpha = clamp01(alpha);
+        partHandle.currentAlpha = baseAlpha;
       },
       resetColor: () => {
         partHandle.setColor(defaultHex);
@@ -537,9 +549,11 @@ async function buildSingleEffect(
           p.z += (p.vz + windDriftSpeed * 0.45) * dt;
 
           const tNorm = p.age / p.life;
-          const fade = Math.max(0, 1 - tNorm);
+          const fadeIn = Math.min(1, tNorm * 8);
+          const fadeOut = Math.max(0, 1 - tNorm);
+          const alpha = Math.max(0, Math.min(1, baseAlpha * fadeIn * fadeOut));
           posAttr.setXYZ(i, p.x, p.y, p.z);
-          colAttr.setXYZ(i, r0 * fade, g0 * fade, b0 * fade);
+          colAttr.setXYZW(i, r0, g0, b0, alpha);
         }
         posAttr.needsUpdate = true;
         colAttr.needsUpdate = true;
