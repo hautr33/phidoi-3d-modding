@@ -585,11 +585,14 @@ async function buildSingleEffect(
   const blendCfg = getBlending(info.db, info.ab, info.sb);
   const segs = Math.max(6, Math.min(32, info.nt > 1 ? info.nt : 12));
   const halfSize = Math.max(0.15, Math.min(8, info.hs > 0 ? info.hs : 0.6));
-  const nCross = Math.max(1, Math.min(3, info.nc || 2));
+  const nCross = Math.max(2, Math.min(3, info.nc || 2));
+  const segStep = Math.max(halfSize * 0.9, 1.5);
+  const sampleInterval = Math.max(0.03, Math.min(0.08, info.ct > 0.005 ? info.ct * 0.5 : 0.045));
+  let sampleAcc = 0;
 
   const history: THREE.Vector3[] = [];
   for (let i = 0; i < segs; i++) {
-    history.push(new THREE.Vector3(0, 0, -i * halfSize * 1.4));
+    history.push(new THREE.Vector3(0, 0, -i * segStep));
   }
 
   const vertsPerRibbon = segs * 2;
@@ -676,12 +679,27 @@ async function buildSingleEffect(
       moveDelta.applyQuaternion(invQ);
       prevWorldPos.copy(worldPosNow);
 
-      const drift = windDriftSpeed * dt;
-      for (let i = segs - 1; i >= 1; i--) {
-        history[i].copy(history[i - 1]).sub(moveDelta);
-        history[i].z -= drift;
+      if (moveDelta.length() > 30) {
+        for (let i = 0; i < segs; i++) {
+          history[i].set(0, 0, -i * segStep);
+        }
+        sampleAcc = 0;
+      } else {
+        const drift = windDriftSpeed > 0 ? Math.max(halfSize * 3.5, windDriftSpeed) * dt : 0;
+        for (let i = 1; i < segs; i++) {
+          history[i].sub(moveDelta);
+          history[i].z -= drift;
+        }
+        sampleAcc += dt;
+        while (sampleAcc >= sampleInterval) {
+          sampleAcc -= sampleInterval;
+          for (let i = segs - 1; i >= 1; i--) {
+            history[i].copy(history[i - 1]);
+          }
+          history[0].set(0, 0, 0);
+        }
+        history[0].set(0, 0, 0);
       }
-      history[0].set(0, 0, 0);
 
       const posAttr = geom.getAttribute('position') as THREE.BufferAttribute;
       for (let c = 0; c < nCross; c++) {

@@ -58,7 +58,16 @@ interface Viewport3DProps {
   onDropObjFile?: (file: File) => void;
 }
 
-type LightPreset = 'hangar' | 'space' | 'bright';
+type LightPreset = 'hangar' | 'space' | 'bright' | 'sunset' | 'neon' | 'emerald';
+
+const LIGHT_PRESETS: { id: LightPreset; label: string }[] = [
+  { id: 'hangar', label: 'Hangar' },
+  { id: 'space', label: 'Space' },
+  { id: 'bright', label: 'Studio' },
+  { id: 'sunset', label: 'Sunset' },
+  { id: 'neon', label: 'Cyber Neon' },
+  { id: 'emerald', label: 'Emerald' },
+];
 
 export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
   (
@@ -116,6 +125,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
     } | null>(null);
 
     const animClockRef = useRef(0);
+    const hasInitialFitRef = useRef(false);
     const stateRef = useRef({
       playing,
       speed,
@@ -379,7 +389,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       if (modelGroup) stage.add(modelGroup);
       if (effectGroup) stage.add(effectGroup);
       if (mountedWeaponGroup) stage.add(mountedWeaponGroup);
-      fitCamera();
+      if (!hasInitialFitRef.current && (modelGroup || effectGroup || mountedWeaponGroup)) {
+        hasInitialFitRef.current = true;
+        fitCamera();
+      }
     }, [modelGroup, effectGroup, mountedWeaponGroup]);
 
     // Sync bloom strength
@@ -416,18 +429,57 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       if (!l || !sc) return;
       if (lightPreset === 'hangar') {
         sc.background = new THREE.Color('#060a14');
+        l.hemi.color.set('#b8d4ff');
+        l.hemi.groundColor.set('#1e293b');
         l.hemi.intensity = 1.35;
+        l.key.color.set('#ffffff');
         l.key.intensity = 2.1;
+        l.rim.color.set('#38bdf8');
         l.rim.intensity = 1.15;
       } else if (lightPreset === 'space') {
         sc.background = new THREE.Color('#020409');
+        l.hemi.color.set('#93c5fd');
+        l.hemi.groundColor.set('#090d16');
         l.hemi.intensity = 0.65;
+        l.key.color.set('#ffffff');
         l.key.intensity = 2.4;
+        l.rim.color.set('#60a5fa');
         l.rim.intensity = 1.4;
+      } else if (lightPreset === 'sunset') {
+        sc.background = new THREE.Color('#1c1018');
+        l.hemi.color.set('#fed7aa');
+        l.hemi.groundColor.set('#3b1d2e');
+        l.hemi.intensity = 1.3;
+        l.key.color.set('#fb923c');
+        l.key.intensity = 2.5;
+        l.rim.color.set('#f43f5e');
+        l.rim.intensity = 1.5;
+      } else if (lightPreset === 'neon') {
+        sc.background = new THREE.Color('#09051a');
+        l.hemi.color.set('#e879f9');
+        l.hemi.groundColor.set('#1e1b4b');
+        l.hemi.intensity = 1.1;
+        l.key.color.set('#38bdf8');
+        l.key.intensity = 2.2;
+        l.rim.color.set('#f472b6');
+        l.rim.intensity = 1.8;
+      } else if (lightPreset === 'emerald') {
+        sc.background = new THREE.Color('#041512');
+        l.hemi.color.set('#a7f3d0');
+        l.hemi.groundColor.set('#062c24');
+        l.hemi.intensity = 1.3;
+        l.key.color.set('#6ee7b7');
+        l.key.intensity = 2.2;
+        l.rim.color.set('#22d3ee');
+        l.rim.intensity = 1.3;
       } else {
         sc.background = new THREE.Color('#182236');
+        l.hemi.color.set('#f8fafc');
+        l.hemi.groundColor.set('#475569');
         l.hemi.intensity = 2.2;
+        l.key.color.set('#ffffff');
         l.key.intensity = 2.6;
+        l.rim.color.set('#bae6fd');
         l.rim.intensity = 0.9;
       }
     }, [lightPreset]);
@@ -603,15 +655,32 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             <Grid size={13} />
           </button>
 
-          <button
+          <label
             className="btn btn-sm"
-            onClick={() =>
-              setLightPreset((p) => (p === 'hangar' ? 'space' : p === 'space' ? 'bright' : 'hangar'))
-            }
-            title={`Ánh sáng: ${lightPreset}`}
+            style={{ gap: 4, padding: '2px 6px' }}
+            title="Chọn preset ánh sáng & nền"
           >
-            <Sun size={13} /> {lightPreset}
-          </button>
+            <Sun size={13} />
+            <select
+              value={lightPreset}
+              onChange={(e) => setLightPreset(e.target.value as LightPreset)}
+              style={{
+                background: 'transparent',
+                border: 'none',
+                color: 'inherit',
+                fontSize: 11,
+                fontWeight: 500,
+                cursor: 'pointer',
+                outline: 'none',
+              }}
+            >
+              {LIGHT_PRESETS.map((p) => (
+                <option key={p.id} value={p.id} style={{ background: '#0f172a', color: '#e2e8f0' }}>
+                  {p.label}
+                </option>
+              ))}
+            </select>
+          </label>
 
           <button
             className={`btn btn-sm ${!soundMuted ? 'btn-primary' : ''}`}
