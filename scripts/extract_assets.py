@@ -16,6 +16,7 @@ import collections
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import struct
@@ -80,12 +81,22 @@ def parse_objectinfo(path: Path) -> dict[str, Any]:
                 _u2,
                 _u3,
                 eff_count,
-                _u4,
-                _u5,
-                start_frame,
-                end_frame,
+                start_f_raw,
+                end_f_raw,
+                _f1,
+                _f2,
                 fps,
-            ) = struct.unpack_from("<8If", p, pos + 32)
+            ) = struct.unpack_from("<4I2f2If", p, pos + 32)
+            start_frame = (
+                round(float(start_f_raw), 3)
+                if math.isfinite(start_f_raw) and 0.0 <= start_f_raw <= 100000.0
+                else 0.0
+            )
+            end_frame = (
+                round(float(end_f_raw), 3)
+                if math.isfinite(end_f_raw) and 0.0 <= end_f_raw <= 100000.0
+                else 0.0
+            )
             sound = decode_cstr(p[pos + 68 : pos + 88])
             pos += 88
             effs = []
@@ -114,9 +125,9 @@ def parse_objectinfo(path: Path) -> dict[str, Any]:
                 {
                     "n": bc_name,
                     "m": f"0x{bc_mask:x}",
-                    "sf": int(start_frame),
-                    "ef": int(end_frame),
-                    "fps": round(float(fps), 3) if 0 < fps < 1000 else 30.0,
+                    "sf": start_frame,
+                    "ef": end_frame,
+                    "fps": round(float(fps), 3) if math.isfinite(fps) and 0 < fps < 1000 else 30.0,
                     "s": sound,
                     "e": effs,
                 }
@@ -317,11 +328,21 @@ def main():
     parser.add_argument("--game-dir", default="PhiDoiLegend")
     parser.add_argument("--out-dir", default="web/public/assets")
     parser.add_argument("--unpack-raw", default=None, help="Optional dir to dump raw PNG textures")
+    parser.add_argument("--only-objectinfo", action="store_true", help="Only regenerate objectinfo.json without touching packs")
     args = parser.parse_args()
 
     game_dir = Path(args.game_dir)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    if args.only_objectinfo:
+        print("Parsing objectinfo.inf only...")
+        objinfo = parse_objectinfo(game_dir / "Res-eff" / "objectinfo.inf")
+        p = out_dir / "objectinfo.json"
+        p.write_text(json.dumps(objinfo, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        print(f"Wrote {len(objinfo)} entries to {p} ({p.stat().st_size:,} bytes)")
+        return
+
     raw_dir = Path(args.unpack_raw) if args.unpack_raw else None
     if raw_dir:
         (raw_dir / "textures").mkdir(parents=True, exist_ok=True)

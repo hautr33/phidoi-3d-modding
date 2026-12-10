@@ -410,9 +410,10 @@ function parseTextNodes(body: Uint8Array): XNode[] {
       if (!Number.isNaN(num) && /^-?\d/.test(tok)) {
         if (tok.includes('.') || tok.includes('e') || tok.includes('E')) {
           node.floats.push(num);
+        } else if (type === 'FrameTransformMatrix') {
+          node.floats.push(num);
         } else {
           node.ints.push(num | 0);
-          node.floats.push(num);
         }
         continue;
       }
@@ -530,6 +531,12 @@ export function buildThreeFromX(
   const uvByTexture = new Map<string, number[]>();
   const frameByName = new Map<string, THREE.Object3D>();
   const animSets: XNode[] = [];
+  const pendingSkins: {
+    mesh: THREE.SkinnedMesh;
+    boneNames: string[];
+    offsets: number[][];
+    parent: THREE.Object3D;
+  }[] = [];
 
   // Fallback texture slots (skip *98 / *99 reflection maps when picking primary skin)
   const primaryTexNames = archiveTexNames.filter(
@@ -559,7 +566,7 @@ export function buildThreeFromX(
     return fallbackPool[matIdx % fallbackPool.length];
   }
 
-  function buildMeshObject(node: XNode): THREE.Mesh | null {
+  function buildMeshObject(node: XNode, parent: THREE.Object3D): THREE.Mesh | null {
     const ints = node.ints;
     const floats = node.floats;
     if (ints.length < 2 || floats.length < 3) return null;
@@ -672,6 +679,45 @@ export function buildThreeFromX(
     const uvs = new Float32Array(totalTris * 6);
     const geometry = new THREE.BufferGeometry();
 
+    // Child SkinWeights (skinned skeletal mesh)
+    const skinNodes = node.children.filter((c) => c.type === 'SkinWeights');
+    const isSkinned = skinNodes.length > 0;
+    const vertexInfluences: { b: number; w: number }[][] | null = isSkinned
+      ? Array.from({ length: nVertices }, () => [])
+      : null;
+    if (isSkinned && vertexInfluences) {
+      for (let b = 0; b < skinNodes.length; b++) {
+        const sn = skinNodes[b];
+        const nW = sn.ints[0] ?? 0;
+        for (let j = 0; j < nW; j++) {
+          const vi = sn.ints[1 + j];
+          const w = sn.floats[j] ?? 0;
+          if (vi >= 0 && vi < nVertices && w > 0) {
+            vertexInfluences[vi].push({ b, w });
+          }
+        }
+      }
+      for (let v = 0; v < nVertices; v++) {
+        const inf = vertexInfluences[v];
+        if (inf.length === 0) {
+          vertexInfluences[v] = [{ b: skinNodes.length, w: 1 }];
+        } else {
+          inf.sort((a, b) => b.w - a.w);
+          const top = inf.slice(0, 4);
+          let sum = 0;
+          for (const item of top) sum += item.w;
+          if (sum > 0) {
+            for (const item of top) item.w /= sum;
+          } else {
+            top[0] = { b: skinNodes.length, w: 1 };
+          }
+          vertexInfluences[v] = top;
+        }
+      }
+    }
+    const skinIndices = isSkinned ? new Uint16Array(totalTris * 12) : null;
+    const skinWeights = isSkinned ? new Float32Array(totalTris * 12) : null;
+
     const materials: THREE.MeshStandardMaterial[] = [];
     let outVert = 0;
     let hasAllNormals = Boolean(srcNormals && normFaceMap && normFaceMap.length === totalTris);
@@ -742,6 +788,14 @@ export function buildThreeFromX(
               uvList.push(u, xv); // DirectX top-down V for UV wireframe PNG
             }
           }
+          if (vertexInfluences && skinIndices && skinWeights && vi >= 0 && vi < nVertices) {
+            const inf = vertexInfluences[vi];
+            const sOff = outVert * 4;
+            for (let s = 0; s < inf.length && s < 4; s++) {
+              skinIndices[sOff + s] = inf[s].b;
+              skinWeights[sOff + s] = inf[s].w;
+            }
+          }
           outVert++;
         }
       }
@@ -760,15 +814,33 @@ export function buildThreeFromX(
     } else {
       geometry.computeVertexNormals();
     }
+    if (skinIndices && skinWeights) {
+      geometry.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIndices, 4));
+      geometry.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWeights, 4));
+    }
 
     stats.meshes += 1;
     stats.vertices += nVertices;
     stats.triangles += totalTris;
 
-    const mesh = new THREE.Mesh(
-      geometry,
-      materials.length === 1 ? materials[0] : materials
-    );
+    const matArg = materials.length === 1 ? materials[0] : materials;
+    if (isSkinned) {
+      const skinned = new THREE.SkinnedMesh(geometry, matArg);
+      skinned.name = node.name || `Mesh_${stats.meshes}`;
+      skinned.frustumCulled = false;
+      pendingSkins.push({
+        mesh: skinned,
+        boneNames: skinNodes.map((s) => s.strings[0] ?? ''),
+        offsets: skinNodes.map((s) => {
+          const nW = s.ints[0] ?? 0;
+          return s.floats.slice(nW, nW + 16);
+        }),
+        parent,
+      });
+      return skinned;
+    }
+
+    const mesh = new THREE.Mesh(geometry, matArg);
     mesh.name = node.name || `Mesh_${stats.meshes}`;
     return mesh;
   }
@@ -780,14 +852,14 @@ export function buildThreeFromX(
       return;
     }
     if (node.type === 'Mesh') {
-      const m = buildMeshObject(node);
+      const m = buildMeshObject(node, parent);
       if (m) parent.add(m);
       return;
     }
     if (node.type === 'Frame') {
       stats.frames += 1;
       frameCounter += 1;
-      const g = new THREE.Group();
+      const g = new THREE.Bone();
       const fname = node.name || `Frame_${frameCounter}`;
       g.name = fname;
       frameByName.set(fname, g);
@@ -810,6 +882,37 @@ export function buildThreeFromX(
     buildFrameNode(r, rootGroup);
   }
 
+  // Bind SkinnedMeshes to resolved Bones & inverse bind matrices
+  for (const ps of pendingSkins) {
+    let fallbackBone: THREE.Bone;
+    if (ps.parent instanceof THREE.Bone) {
+      fallbackBone = ps.parent;
+    } else {
+      fallbackBone = new THREE.Bone();
+      fallbackBone.name = `${ps.mesh.name}_RootBone`;
+      ps.parent.add(fallbackBone);
+    }
+
+    const bones: THREE.Bone[] = [];
+    const boneInverses: THREE.Matrix4[] = [];
+    for (let i = 0; i < ps.boneNames.length; i++) {
+      const found = frameByName.get(ps.boneNames[i]);
+      if (found instanceof THREE.Bone) {
+        bones.push(found);
+        boneInverses.push(xMatrixToThree(ps.offsets[i], 0));
+      } else {
+        bones.push(fallbackBone);
+        boneInverses.push(new THREE.Matrix4());
+      }
+    }
+    // Fallback slot for unweighted vertices (index === boneNames.length)
+    bones.push(fallbackBone);
+    boneInverses.push(new THREE.Matrix4());
+
+    const skel = new THREE.Skeleton(bones, boneInverses);
+    ps.mesh.bind(skel, new THREE.Matrix4());
+  }
+
   // Parse AnimationSets -> THREE.AnimationClip
   const clips: THREE.AnimationClip[] = [];
   for (let sIdx = 0; sIdx < animSets.length; sIdx++) {
@@ -818,9 +921,6 @@ export function buildThreeFromX(
 
     for (const animNode of aset.children) {
       if (animNode.type !== 'Animation') continue;
-      // Target frame name is either in animNode.strings[0] or child node reference
-      // In binary .x, { FrameName } inside Animation was parsed as child or ignored;
-      // let's check both strings and fallback to matching frame names!
       let targetName = animNode.strings[0] || '';
       if (!targetName) {
         const m = animNode.name.match(/^Anim_(.+)$/i);
@@ -832,13 +932,13 @@ export function buildThreeFromX(
       for (const keyNode of animNode.children) {
         if (keyNode.type !== 'AnimationKey') continue;
         // ints[0] = keyType (0=rot quat, 1=scale, 2=pos, 4=4x4 matrix)
-        // ints[1] = nKeys
+        // ints[1] = nKeys, ints[2+2k] = time_k, ints[3+2k] = nValues
         const keyType = keyNode.ints[0];
         const nKeys = keyNode.ints[1] ?? 0;
         if (nKeys <= 0) continue;
+        const nVals = keyNode.ints[3] ?? (keyType === 4 ? 16 : keyType === 0 ? 4 : 3);
 
         if (keyType === 4) {
-          // Each key: int time, int nFloats=16, float[16] matrix
           const times: number[] = [];
           const posVals: number[] = [];
           const quatVals: number[] = [];
@@ -846,23 +946,117 @@ export function buildThreeFromX(
           const p = new THREE.Vector3();
           const q = new THREE.Quaternion();
           const s = new THREE.Vector3();
+          let prevQx = 0;
+          let prevQy = 0;
+          let prevQz = 0;
+          let prevQw = 1;
 
           for (let k = 0; k < nKeys; k++) {
             const tInt = keyNode.ints[2 + k * 2] ?? k;
-            const fOff = k * 16;
+            const fOff = k * nVals;
             if (fOff + 16 > keyNode.floats.length) break;
             const mat = xMatrixToThree(keyNode.floats, fOff);
             mat.decompose(p, q, s);
-            times.push(tInt / 4800); // Standard DirectX 4800 ticks/sec (scaled cleanly by mixer)
+            if (k > 0 && q.x * prevQx + q.y * prevQy + q.z * prevQz + q.w * prevQw < 0) {
+              q.set(-q.x, -q.y, -q.z, -q.w);
+            }
+            prevQx = q.x; prevQy = q.y; prevQz = q.z; prevQw = q.w;
+            times.push(tInt / 4800);
             posVals.push(p.x, p.y, p.z);
             quatVals.push(q.x, q.y, q.z, q.w);
             scaleVals.push(s.x, s.y, s.z);
           }
+          if (times.length === 1) {
+            times.push(times[0] + 0.001);
+            posVals.push(posVals[0], posVals[1], posVals[2]);
+            quatVals.push(quatVals[0], quatVals[1], quatVals[2], quatVals[3]);
+            scaleVals.push(scaleVals[0], scaleVals[1], scaleVals[2]);
+          }
           if (times.length >= 2) {
             tracks.push(
-              new THREE.VectorKeyframeTrack(`${targetObj.name}.position`, times, posVals),
-              new THREE.QuaternionKeyframeTrack(`${targetObj.name}.quaternion`, times, quatVals),
-              new THREE.VectorKeyframeTrack(`${targetObj.name}.scale`, times, scaleVals)
+              new THREE.VectorKeyframeTrack(`${targetObj.uuid}.position`, times, posVals),
+              new THREE.QuaternionKeyframeTrack(`${targetObj.uuid}.quaternion`, times, quatVals),
+              new THREE.VectorKeyframeTrack(`${targetObj.uuid}.scale`, times, scaleVals)
+            );
+          }
+        } else if (keyType === 0) {
+          const times: number[] = [];
+          const quatVals: number[] = [];
+          let prevQx = 0;
+          let prevQy = 0;
+          let prevQz = 0;
+          let prevQw = 1;
+
+          for (let k = 0; k < nKeys; k++) {
+            const tInt = keyNode.ints[2 + k * 2] ?? k;
+            const fOff = k * nVals;
+            if (fOff + 4 > keyNode.floats.length) break;
+            const w = keyNode.floats[fOff];
+            const x = keyNode.floats[fOff + 1];
+            const y = keyNode.floats[fOff + 2];
+            const z = keyNode.floats[fOff + 3];
+            // Conjugate in D3D-LH -> after Z-mirror conversion: (x, y, -z, w)
+            const q = new THREE.Quaternion(x, y, -z, w).normalize();
+            if (k > 0 && q.x * prevQx + q.y * prevQy + q.z * prevQz + q.w * prevQw < 0) {
+              q.set(-q.x, -q.y, -q.z, -q.w);
+            }
+            prevQx = q.x; prevQy = q.y; prevQz = q.z; prevQw = q.w;
+            times.push(tInt / 4800);
+            quatVals.push(q.x, q.y, q.z, q.w);
+          }
+          if (times.length === 1) {
+            times.push(times[0] + 0.001);
+            quatVals.push(quatVals[0], quatVals[1], quatVals[2], quatVals[3]);
+          }
+          if (times.length >= 2) {
+            tracks.push(
+              new THREE.QuaternionKeyframeTrack(`${targetObj.uuid}.quaternion`, times, quatVals)
+            );
+          }
+        } else if (keyType === 1) {
+          const times: number[] = [];
+          const scaleVals: number[] = [];
+          for (let k = 0; k < nKeys; k++) {
+            const tInt = keyNode.ints[2 + k * 2] ?? k;
+            const fOff = k * nVals;
+            if (fOff + 3 > keyNode.floats.length) break;
+            times.push(tInt / 4800);
+            scaleVals.push(
+              keyNode.floats[fOff],
+              keyNode.floats[fOff + 1],
+              keyNode.floats[fOff + 2]
+            );
+          }
+          if (times.length === 1) {
+            times.push(times[0] + 0.001);
+            scaleVals.push(scaleVals[0], scaleVals[1], scaleVals[2]);
+          }
+          if (times.length >= 2) {
+            tracks.push(
+              new THREE.VectorKeyframeTrack(`${targetObj.uuid}.scale`, times, scaleVals)
+            );
+          }
+        } else if (keyType === 2) {
+          const times: number[] = [];
+          const posVals: number[] = [];
+          for (let k = 0; k < nKeys; k++) {
+            const tInt = keyNode.ints[2 + k * 2] ?? k;
+            const fOff = k * nVals;
+            if (fOff + 3 > keyNode.floats.length) break;
+            times.push(tInt / 4800);
+            posVals.push(
+              keyNode.floats[fOff],
+              keyNode.floats[fOff + 1],
+              -keyNode.floats[fOff + 2]
+            );
+          }
+          if (times.length === 1) {
+            times.push(times[0] + 0.001);
+            posVals.push(posVals[0], posVals[1], posVals[2]);
+          }
+          if (times.length >= 2) {
+            tracks.push(
+              new THREE.VectorKeyframeTrack(`${targetObj.uuid}.position`, times, posVals)
             );
           }
         }

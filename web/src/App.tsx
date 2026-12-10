@@ -39,6 +39,8 @@ export function App() {
   const [modelGroup, setModelGroup] = useState<THREE.Group | null>(null);
   const [effectGroup, setEffectGroup] = useState<THREE.Group | null>(null);
   const [mixer, setMixer] = useState<THREE.AnimationMixer | null>(null);
+  const [mainAction, setMainAction] = useState<THREE.AnimationAction | null>(null);
+  const [mainClipDuration, setMainClipDuration] = useState<number>(0);
   const [meshStats, setMeshStats] = useState<XMeshStats | null>(null);
   const [loadingMsg, setLoadingMsg] = useState<string | null>(null);
 
@@ -192,6 +194,8 @@ export function App() {
 
       let nextGroup: THREE.Group | null = null;
       let nextMixer: THREE.AnimationMixer | null = null;
+      let nextAction: THREE.AnimationAction | null = null;
+      let nextDuration = 0;
       let nextStats: XMeshStats | null = null;
 
       if (modelKey) {
@@ -211,7 +215,9 @@ export function App() {
             nextStats = parsed.stats;
             if (parsed.clips.length > 0) {
               nextMixer = new THREE.AnimationMixer(parsed.group);
-              nextMixer.clipAction(parsed.clips[0]).play();
+              nextAction = nextMixer.clipAction(parsed.clips[0]);
+              nextAction.play();
+              nextDuration = parsed.clips[0].duration;
             }
             for (const t of archive.textures) {
               const slotKey = `${modelKey}:${t.name}`;
@@ -239,6 +245,8 @@ export function App() {
       if (seq !== loadSeqRef.current) return;
       setModelGroup(nextGroup);
       setMixer(nextMixer);
+      setMainAction(nextAction);
+      setMainClipDuration(nextDuration);
       setMeshStats(nextStats);
 
       const oi = !isEffStandalone ? store.objectInfo[cleanId] : undefined;
@@ -509,6 +517,31 @@ export function App() {
     if (hit) void selectCatalogEntry(hit);
   };
 
+  const animRange = useMemo(() => {
+    if (mainClipDuration <= 0 || bodyConditions.length === 0) return null;
+    const isValid = (b?: BodyConditionInfo) => Boolean(b && b.ef > b.sf + 0.01);
+    const idleFallbackNames = new Set([
+      'booster1',
+      'booster2',
+      'booster3',
+      'booster4',
+      'stop',
+      'run',
+      'walk',
+      'landing',
+      'nightfly',
+    ]);
+    const current = bodyConditions[activeBcIndex];
+    const chosen = isValid(current)
+      ? current
+      : bodyConditions.find((b) => isValid(b) && idleFallbackNames.has(b.n.toLowerCase()));
+    if (!chosen) return null;
+    const start = Math.min(chosen.sf / 30, mainClipDuration);
+    const end = Math.min(chosen.ef / 30, mainClipDuration);
+    const rate = (chosen.fps > 0 ? chosen.fps : 30) / 30;
+    return { start, end, rate };
+  }, [bodyConditions, activeBcIndex, mainClipDuration]);
+
   const cleanSelectedId = selected?.id.replace('eff:', '') ?? '';
   const linkedItems = cleanSelectedId ? storeRef.current.itemsById[cleanSelectedId] || [] : [];
 
@@ -600,6 +633,8 @@ export function App() {
             modelGroup={modelGroup}
             effectGroup={effectGroup}
             mixer={mixer}
+            mainAction={mainAction}
+            animRange={animRange}
             effectHandles={effectHandles}
             title={selected?.t ?? 'PhiDoiLegend'}
             modelId={selected?.id ?? ''}

@@ -25,10 +25,18 @@ export interface Viewport3DHandle {
   captureScreenshot: () => void;
 }
 
+export interface AnimRange {
+  start: number;
+  end: number;
+  rate: number;
+}
+
 interface Viewport3DProps {
   modelGroup: THREE.Group | null;
   effectGroup: THREE.Group | null;
   mixer: THREE.AnimationMixer | null;
+  mainAction: THREE.AnimationAction | null;
+  animRange: AnimRange | null;
   effectHandles: ActiveEffectHandle[];
   title: string;
   modelId: string;
@@ -49,6 +57,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       modelGroup,
       effectGroup,
       mixer,
+      mainAction,
+      animRange,
       effectHandles,
       title,
       modelId,
@@ -88,12 +98,15 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       rim: THREE.DirectionalLight;
     } | null>(null);
 
+    const animClockRef = useRef(0);
     const stateRef = useRef({
       playing,
       speed,
       bloomEnabled,
       windMotion,
       mixer,
+      mainAction,
+      animRange,
       effectHandles,
       firePhase,
       fireProgress,
@@ -104,10 +117,16 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       bloomEnabled,
       windMotion,
       mixer,
+      mainAction,
+      animRange,
       effectHandles,
       firePhase,
       fireProgress,
     };
+
+    useEffect(() => {
+      animClockRef.current = 0;
+    }, [animRange, mainAction]);
 
     const fitCamera = () => {
       const stage = rootStageRef.current;
@@ -259,8 +278,16 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         const dt = st.playing ? rawDt * st.speed : 0;
         totalTime += dt;
 
-        if (dt > 0 && st.mixer) {
-          st.mixer.update(dt);
+        if (st.mixer) {
+          if (st.mainAction && st.animRange) {
+            animClockRef.current += dt * st.animRange.rate;
+            const len = st.animRange.end - st.animRange.start;
+            st.mainAction.time =
+              len > 1e-4 ? st.animRange.start + (animClockRef.current % len) : st.animRange.start;
+            st.mixer.update(0);
+          } else if (dt > 0) {
+            st.mixer.update(dt);
+          }
         }
 
         // Fire sequence motion

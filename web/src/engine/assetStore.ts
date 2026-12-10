@@ -500,8 +500,10 @@ export class AssetStore {
         const maskHex = '0x' + ((BigInt(hi) << 32n) | BigInt(lo)).toString(16);
         const bcName = decodeAscii(p, pos + 8, 24);
         const effCount = dv.getUint32(pos + 44, true);
-        const sf = dv.getUint32(pos + 56, true);
-        const ef = dv.getUint32(pos + 60, true);
+        const sfRaw = dv.getFloat32(pos + 48, true);
+        const efRaw = dv.getFloat32(pos + 52, true);
+        const sf = Number.isFinite(sfRaw) && sfRaw >= 0 && sfRaw <= 100000 ? sfRaw : 0;
+        const ef = Number.isFinite(efRaw) && efRaw >= 0 && efRaw <= 100000 ? efRaw : 0;
         const fpsRaw = dv.getFloat32(pos + 64, true);
         const sound = decodeAscii(p, pos + 68, 20);
         pos += 88;

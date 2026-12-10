@@ -60,7 +60,9 @@ export interface BodyConditionInfo {
   n: string;
   /** Bitmask hex */
   m: string;
+  /** Start animation frame (float, 160 ticks/frame) */
   sf: number;
+  /** End animation frame (float, 160 ticks/frame) */
   ef: number;
   fps: number;
   /** Sound wav filename */
