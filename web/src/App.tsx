@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { FolderOpen, Globe, Rocket, Shield, Skull } from 'lucide-react';
-import { AssetStore, LoadedArchiveData, StoreMode } from './engine/assetStore';
+import { AssetStore, LoadedArchiveData, LocalDirHandle, StoreMode } from './engine/assetStore';
+import { idbDelete, idbGet, idbSet } from './engine/idbCache';
 import {
   ActiveEffectHandle,
   buildEffectsForBodyCondition,
@@ -29,6 +30,13 @@ import { CatalogSidebar } from './components/CatalogSidebar';
 import { Viewport3D, Viewport3DHandle } from './components/Viewport3D';
 import { InspectorPanel } from './components/InspectorPanel';
 
+type WindowWithDirPicker = Window & {
+  showDirectoryPicker?: (opts?: {
+    id?: string;
+    mode?: 'read' | 'readwrite';
+  }) => Promise<LocalDirHandle>;
+};
+
 export function App() {
   const storeRef = useRef(new AssetStore());
   const viewportRef = useRef<Viewport3DHandle>(null);
@@ -49,6 +57,7 @@ export function App() {
   const [loadingMsg, setLoadingMsg] = useState<string | null>(null);
   const [itemsVersion, setItemsVersion] = useState(0);
   const [iconsVersion, setIconsVersion] = useState(0);
+  const [savedDirHandle, setSavedDirHandle] = useState<LocalDirHandle | null>(null);
 
   // BodyCondition & Effects
   const [bodyConditions, setBodyConditions] = useState<BodyConditionInfo[]>([]);
@@ -380,11 +389,45 @@ export function App() {
     [selectCatalogEntry]
   );
 
-  // Boot online store
+  const openLocalDirectoryHandle = useCallback(
+    async (handle: LocalDirHandle) => {
+      setInitStatus(`Đang đọc thư mục ${handle.name}...`);
+      await storeRef.current.initLocalFromDirectoryHandle(handle, (msg) => setInitStatus(msg));
+      setStoreMode('local');
+      setCatalog(storeRef.current.catalog);
+      setIconsVersion((v) => v + 1);
+      setSavedDirHandle(null);
+      setInitStatus(null);
+      pickInitialItem(storeRef.current.catalog);
+    },
+    [pickInitialItem]
+  );
+
+  // Boot: restore saved local folder if permitted, else boot Online CDN
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
+        const saved = await idbGet<LocalDirHandle>('saved-local-dir');
+        if (saved && typeof saved.entries === 'function') {
+          let perm: 'granted' | 'denied' | 'prompt' = 'prompt';
+          try {
+            perm = (await saved.queryPermission?.({ mode: 'read' })) ?? 'prompt';
+          } catch {
+            perm = 'prompt';
+          }
+          if (perm === 'granted') {
+            try {
+              await openLocalDirectoryHandle(saved);
+              return;
+            } catch {
+              // Fall back to online store if saved folder is unreadable
+            }
+          } else if (perm === 'prompt' && !cancelled) {
+            setSavedDirHandle(saved);
+          }
+        }
+
         await storeRef.current.initOnline(
           (msg) => setInitStatus(msg),
           () => setItemsVersion((v) => v + 1),
@@ -406,7 +449,7 @@ export function App() {
       disposeCurrentEffects();
       disposeMountedWeapon();
     };
-  }, [pickInitialItem, disposeMountedWeapon]);
+  }, [pickInitialItem, openLocalDirectoryHandle, disposeMountedWeapon]);
 
   const handleOpenLocalFolder = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
@@ -423,8 +466,37 @@ export function App() {
     }
   };
 
+  const handlePickLocalFolder = async () => {
+    const picker = (window as WindowWithDirPicker).showDirectoryPicker;
+    if (picker) {
+      try {
+        const handle = await picker({ id: 'phidoi-folder', mode: 'read' });
+        await idbSet('saved-local-dir', handle);
+        await openLocalDirectoryHandle(handle);
+      } catch (err) {
+        if ((err as DOMException)?.name === 'AbortError') return;
+        setInitStatus(`Lỗi mở folder: ${(err as Error).message}`);
+      }
+      return;
+    }
+    folderInputRef.current?.click();
+  };
+
+  const handleRestoreSavedFolder = async () => {
+    if (!savedDirHandle) return;
+    try {
+      const perm = (await savedDirHandle.requestPermission?.({ mode: 'read' })) ?? 'granted';
+      if (perm !== 'granted') return;
+      await openLocalDirectoryHandle(savedDirHandle);
+    } catch (err) {
+      setInitStatus(`Lỗi mở lại folder: ${(err as Error).message}`);
+    }
+  };
+
   const handleSwitchOnline = async () => {
     try {
+      void idbDelete('saved-local-dir');
+      setSavedDirHandle(null);
       setInitStatus('Đang chuyển về Online CDN...');
       await storeRef.current.initOnline(
         (msg) => setInitStatus(msg),
@@ -935,10 +1007,20 @@ export function App() {
             onChange={(e) => void handleOpenLocalFolder(e.target.files)}
           />
 
+          {storeMode === 'online' && savedDirHandle && (
+            <button
+              className="btn btn-sm btn-amber"
+              onClick={() => void handleRestoreSavedFolder()}
+              title={`Cấp quyền đọc để mở lại thư mục "${savedDirHandle.name}" đã lưu`}
+            >
+              <FolderOpen size={13} /> Mở lại {savedDirHandle.name}
+            </button>
+          )}
+
           <button
             className="btn btn-sm btn-primary"
-            onClick={() => folderInputRef.current?.click()}
-            title="Mở thư mục game PhiDoiLegend trên máy để kiểm tra file .obj vừa mod"
+            onClick={() => void handlePickLocalFolder()}
+            title="Mở thư mục game PhiDoiLegend trên máy và ghi nhớ cho lần sau"
           >
             <FolderOpen size={13} /> Mở folder PhiDoiLegend
           </button>

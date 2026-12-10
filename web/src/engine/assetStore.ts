@@ -16,6 +16,34 @@ import { decodeTga, isTgaData } from './tgaCodec';
 
 export type StoreMode = 'online' | 'local';
 
+export interface LocalDirEntryHandle {
+  kind: 'file' | 'directory';
+  name: string;
+}
+
+export interface LocalFileHandle extends LocalDirEntryHandle {
+  kind: 'file';
+  getFile: () => Promise<File>;
+}
+
+export interface LocalDirHandle extends LocalDirEntryHandle {
+  kind: 'directory';
+  entries: () => AsyncIterable<[string, LocalFileHandle | LocalDirHandle]>;
+  queryPermission?: (desc?: { mode?: 'read' | 'readwrite' }) => Promise<'granted' | 'denied' | 'prompt'>;
+  requestPermission?: (desc?: { mode?: 'read' | 'readwrite' }) => Promise<'granted' | 'denied' | 'prompt'>;
+}
+
+interface LocalSpecialFiles {
+  objInfFile: (() => Promise<File>) | null;
+  effInfFile: (() => Promise<File>) | null;
+  omiFile: (() => Promise<File>) | null;
+  spreffFile: (() => Promise<File>) | null;
+  steffFile: (() => Promise<File>) | null;
+  soundDatFile: (() => Promise<File>) | null;
+  bigItemFile: (() => Promise<File>) | null;
+  itemTexFile: (() => Promise<File>) | null;
+}
+
 export interface LoadedArchiveData {
   modelKey: string;
   meshBytes: Uint8Array | null;
@@ -63,7 +91,7 @@ export class AssetStore {
   private spreffIndex: Record<string, string> = {};
 
   // Local mode files
-  private localObjFiles = new Map<string, File>(); // "obj:id" | "eff:id" -> File
+  private localObjFiles = new Map<string, () => Promise<File>>(); // "obj:id" | "eff:id" -> lazy File getter
   private localSpreffMap = new Map<string, Uint8Array>();
   private localSoundMap = new Map<string, Uint8Array>();
   private localBigItemMap = new Map<string, Uint8Array>();
@@ -141,56 +169,137 @@ export class AssetStore {
     fileList: FileList | File[],
     onProgress?: (msg: string) => void
   ): Promise<void> {
+    const objFiles = new Map<string, () => Promise<File>>();
+    const special: LocalSpecialFiles = {
+      objInfFile: null,
+      effInfFile: null,
+      omiFile: null,
+      spreffFile: null,
+      steffFile: null,
+      soundDatFile: null,
+      bigItemFile: null,
+      itemTexFile: null,
+    };
+
+    for (const f of Array.from(fileList)) {
+      const rel = (f.webkitRelativePath || f.name).replace(/\\/g, '/').toLowerCase();
+      const base = f.name.toLowerCase();
+      const stem = base.replace(/\.[^.]+$/, '');
+      const getter = () => Promise.resolve(f);
+      if (rel.includes('/res-obj/') && base.endsWith('.obj')) {
+        objFiles.set(`obj:${stem}`, getter);
+      } else if (rel.includes('/res-eff/') && base.endsWith('.obj')) {
+        objFiles.set(`eff:${stem}`, getter);
+      } else if (base === 'objectinfo.inf') {
+        special.objInfFile = getter;
+      } else if (base === 'effectinfo.inf') {
+        special.effInfFile = getter;
+      } else if (base === 'omi.tex') {
+        special.omiFile = getter;
+      } else if (base === 'spreff.tex') {
+        special.spreffFile = getter;
+      } else if (base === 'steff.tex') {
+        special.steffFile = getter;
+      } else if (base === 'sound.dat') {
+        special.soundDatFile = getter;
+      } else if (base === 'bigitem.tex') {
+        special.bigItemFile = getter;
+      } else if (base === 'item.tex') {
+        special.itemTexFile = getter;
+      }
+    }
+
+    await this.initLocalCore(objFiles, special, onProgress);
+  }
+
+  async initLocalFromDirectoryHandle(
+    dirHandle: LocalDirHandle,
+    onProgress?: (msg: string) => void
+  ): Promise<void> {
+    onProgress?.(`Đang quét thư mục ${dirHandle.name}...`);
+    const objFiles = new Map<string, () => Promise<File>>();
+    const special: LocalSpecialFiles = {
+      objInfFile: null,
+      effInfFile: null,
+      omiFile: null,
+      spreffFile: null,
+      steffFile: null,
+      soundDatFile: null,
+      bigItemFile: null,
+      itemTexFile: null,
+    };
+
+    const walk = async (dir: LocalDirHandle, relPrefix: string, depth: number) => {
+      for await (const [name, entry] of dir.entries()) {
+        const lower = name.toLowerCase();
+        if (entry.kind === 'directory') {
+          if (depth < 3 && !lower.startsWith('.') && lower !== 'extracted' && lower !== 'web') {
+            await walk(entry as LocalDirHandle, `${relPrefix}/${lower}`, depth + 1);
+          }
+          continue;
+        }
+        const fh = entry as LocalFileHandle;
+        const getter = () => fh.getFile();
+        const rel = `${relPrefix}/${lower}`;
+        const stem = lower.replace(/\.[^.]+$/, '');
+        if (rel.includes('/res-obj/') && lower.endsWith('.obj')) {
+          objFiles.set(`obj:${stem}`, getter);
+        } else if (rel.includes('/res-eff/') && lower.endsWith('.obj')) {
+          objFiles.set(`eff:${stem}`, getter);
+        } else if (lower === 'objectinfo.inf') {
+          special.objInfFile = getter;
+        } else if (lower === 'effectinfo.inf') {
+          special.effInfFile = getter;
+        } else if (lower === 'omi.tex') {
+          special.omiFile = getter;
+        } else if (lower === 'spreff.tex') {
+          special.spreffFile = getter;
+        } else if (lower === 'steff.tex') {
+          special.steffFile = getter;
+        } else if (lower === 'sound.dat') {
+          special.soundDatFile = getter;
+        } else if (lower === 'bigitem.tex') {
+          special.bigItemFile = getter;
+        } else if (lower === 'item.tex') {
+          special.itemTexFile = getter;
+        }
+      }
+    };
+
+    await walk(dirHandle, `/${dirHandle.name.toLowerCase()}`, 0);
+    await this.initLocalCore(objFiles, special, onProgress);
+  }
+
+  private async initLocalCore(
+    objFiles: Map<string, () => Promise<File>>,
+    special: LocalSpecialFiles,
+    onProgress?: (msg: string) => void
+  ): Promise<void> {
     this.mode = 'local';
     this.clearRuntimeCaches();
-    this.localObjFiles.clear();
+    this.localObjFiles = objFiles;
     this.localSpreffMap.clear();
     this.localSoundMap.clear();
     this.localBigItemMap.clear();
     this.localItemMap.clear();
-
-    const files = Array.from(fileList);
-    let objInfFile: File | null = null;
-    let effInfFile: File | null = null;
-    let omiFile: File | null = null;
-    let spreffFile: File | null = null;
-    let steffFile: File | null = null;
-    let soundDatFile: File | null = null;
-    let bigItemFile: File | null = null;
-    let itemTexFile: File | null = null;
-
-    for (const f of files) {
-      const rel = (f.webkitRelativePath || f.name).replace(/\\/g, '/').toLowerCase();
-      const base = f.name.toLowerCase();
-      const stem = base.replace(/\.[^.]+$/, '');
-      if (rel.includes('/res-obj/') && base.endsWith('.obj')) {
-        this.localObjFiles.set(`obj:${stem}`, f);
-      } else if (rel.includes('/res-eff/') && base.endsWith('.obj')) {
-        this.localObjFiles.set(`eff:${stem}`, f);
-      } else if (base === 'objectinfo.inf') {
-        objInfFile = f;
-      } else if (base === 'effectinfo.inf') {
-        effInfFile = f;
-      } else if (base === 'omi.tex') {
-        omiFile = f;
-      } else if (base === 'spreff.tex') {
-        spreffFile = f;
-      } else if (base === 'steff.tex') {
-        steffFile = f;
-      } else if (base === 'sound.dat') {
-        soundDatFile = f;
-      } else if (base === 'bigitem.tex') {
-        bigItemFile = f;
-      } else if (base === 'item.tex') {
-        itemTexFile = f;
-      }
-    }
 
     if (this.localObjFiles.size === 0) {
       throw new Error('Không tìm thấy file .obj nào trong Res-obj/ hoặc Res-eff/');
     }
 
     onProgress?.('Đang đọc objectinfo.inf & effectinfo.inf...');
+    const [objInfFile, effInfFile, omiFile, spreffFile, steffFile, soundDatFile, bigItemFile, itemTexFile] =
+      await Promise.all([
+        special.objInfFile ? special.objInfFile() : Promise.resolve(null),
+        special.effInfFile ? special.effInfFile() : Promise.resolve(null),
+        special.omiFile ? special.omiFile() : Promise.resolve(null),
+        special.spreffFile ? special.spreffFile() : Promise.resolve(null),
+        special.steffFile ? special.steffFile() : Promise.resolve(null),
+        special.soundDatFile ? special.soundDatFile() : Promise.resolve(null),
+        special.bigItemFile ? special.bigItemFile() : Promise.resolve(null),
+        special.itemTexFile ? special.itemTexFile() : Promise.resolve(null),
+      ]);
+
     this.objectInfo = objInfFile
       ? this.parseLocalObjectInfo(await objInfFile.arrayBuffer())
       : {};
@@ -693,8 +802,9 @@ export class AssetStore {
     }
 
     // Local Folder Mode
-    const file = this.localObjFiles.get(modelKey);
-    if (!file) return null;
+    const fileGetter = this.localObjFiles.get(modelKey);
+    if (!fileGetter) return null;
+    const file = await fileGetter();
     const entries: GameDataEntry[] = parseGameData(await file.arrayBuffer());
     let meshBytes: Uint8Array | null = null;
     const textures: LoadedArchiveData['textures'] = [];
