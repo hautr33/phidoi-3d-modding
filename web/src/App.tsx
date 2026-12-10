@@ -1,0 +1,642 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { FolderOpen, Globe, Rocket, Shield, Skull } from 'lucide-react';
+import { AssetStore, LoadedArchiveData, StoreMode } from './engine/assetStore';
+import {
+  ActiveEffectHandle,
+  buildEffectsForBodyCondition,
+} from './engine/effectEngine';
+import {
+  applyColorFilterToUrl,
+  canvasToThreeTexture,
+  exportModdedObjArchive,
+  fileToCanvas,
+  renderUvWireframeBlob,
+  triggerBlobDownload,
+  urlToCanvas,
+} from './engine/skinModder';
+import { buildThreeFromX, decompressXFile, XMeshStats } from './engine/xParser';
+import {
+  BodyConditionInfo,
+  CatalogEntry,
+  TextureSlotInfo,
+} from './types/assets';
+import { CatalogSidebar } from './components/CatalogSidebar';
+import { Viewport3D, Viewport3DHandle } from './components/Viewport3D';
+import { InspectorPanel } from './components/InspectorPanel';
+
+export function App() {
+  const storeRef = useRef(new AssetStore());
+  const viewportRef = useRef<Viewport3DHandle>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
+
+  const [storeMode, setStoreMode] = useState<StoreMode>('online');
+  const [initStatus, setInitStatus] = useState<string | null>('Đang khởi tạo kho asset...');
+  const [catalog, setCatalog] = useState<CatalogEntry[]>([]);
+  const [selected, setSelected] = useState<CatalogEntry | null>(null);
+
+  // Scene state
+  const [modelGroup, setModelGroup] = useState<THREE.Group | null>(null);
+  const [effectGroup, setEffectGroup] = useState<THREE.Group | null>(null);
+  const [mixer, setMixer] = useState<THREE.AnimationMixer | null>(null);
+  const [meshStats, setMeshStats] = useState<XMeshStats | null>(null);
+  const [loadingMsg, setLoadingMsg] = useState<string | null>(null);
+
+  // BodyCondition & Effects
+  const [bodyConditions, setBodyConditions] = useState<BodyConditionInfo[]>([]);
+  const [activeBcIndex, setActiveBcIndex] = useState<number>(0);
+  const [effectHandles, setEffectHandles] = useState<ActiveEffectHandle[]>([]);
+
+  // Fire simulator
+  const [firePhase, setFirePhase] = useState<'idle' | 'fire' | 'bullet' | 'hit'>('idle');
+  const [fireProgress, setFireProgress] = useState(0);
+  const fireRafRef = useRef<number | null>(null);
+
+  // Skin Modding
+  const [textureSlots, setTextureSlots] = useState<TextureSlotInfo[]>([]);
+  const mainArchiveRef = useRef<LoadedArchiveData | null>(null);
+  const allArchivesRef = useRef<Map<string, LoadedArchiveData>>(new Map());
+  const matsBySlotRef = useRef<Map<string, THREE.MeshStandardMaterial[]>>(new Map());
+  const moddedCanvasesRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
+  const mainTexSlotsRef = useRef<TextureSlotInfo[]>([]);
+  const mainMatsBySlotRef = useRef<Map<string, THREE.MeshStandardMaterial[]>>(new Map());
+  const loadSeqRef = useRef(0);
+  const effectHandlesRef = useRef<ActiveEffectHandle[]>([]);
+
+  const disposeCurrentEffects = () => {
+    for (const h of effectHandlesRef.current) {
+      h.dispose();
+    }
+    effectHandlesRef.current = [];
+  };
+
+  const applySavedModsToMaterials = useCallback(
+    (
+      slots: TextureSlotInfo[],
+      matsBySlot: Map<string, THREE.MeshStandardMaterial[]>
+    ): TextureSlotInfo[] => {
+      return slots.map((slot) => {
+        const moddedCanvas = moddedCanvasesRef.current.get(slot.slotKey);
+        if (!moddedCanvas) return slot;
+        const { threeTex, previewUrl } = canvasToThreeTexture(moddedCanvas);
+        const mats = matsBySlot.get(slot.slotKey) || [];
+        for (const m of mats) {
+          m.map = threeTex;
+          m.needsUpdate = true;
+        }
+        return { ...slot, isModded: true, previewUrl };
+      });
+    },
+    []
+  );
+
+  const loadBodyConditionEffects = useCallback(
+    async (bcs: BodyConditionInfo[], bcIdx: number, standaloneEffId?: string) => {
+      const store = storeRef.current;
+      disposeCurrentEffects();
+
+      const effRoot = new THREE.Group();
+      effRoot.name = 'EffectsRoot';
+
+      const targetBc = bcs[bcIdx];
+      let handles: ActiveEffectHandle[] = [];
+      let effSlots: TextureSlotInfo[] = [];
+      let effMats = new Map<string, THREE.MeshStandardMaterial[]>();
+
+      if (targetBc) {
+        const bundle = await buildEffectsForBodyCondition(store, targetBc, effRoot);
+        handles = bundle.handles;
+        effSlots = bundle.effectTexSlots;
+        effMats = bundle.effectMaterialsBySlot;
+        for (const [k, v] of bundle.effectArchives) {
+          allArchivesRef.current.set(k, v);
+        }
+      } else if (standaloneEffId && store.effectInfo[standaloneEffId]) {
+        // Standalone effect preview
+        const syntheticBc: BodyConditionInfo = {
+          n: 'preview',
+          m: '0x0',
+          sf: 0,
+          ef: 60,
+          fps: 30,
+          s: '',
+          e: [
+            {
+              t: store.effectInfo[standaloneEffId].t,
+              n: `${standaloneEffId}.eff`,
+              p: [0, 0, 0],
+              tg: [0, 0, 1],
+              up: [0, 1, 0],
+              w: 0,
+              bb: 0,
+            },
+          ],
+        };
+        const bundle = await buildEffectsForBodyCondition(store, syntheticBc, effRoot);
+        handles = bundle.handles;
+        effSlots = bundle.effectTexSlots;
+        effMats = bundle.effectMaterialsBySlot;
+        for (const [k, v] of bundle.effectArchives) {
+          allArchivesRef.current.set(k, v);
+        }
+      }
+
+      effectHandlesRef.current = handles;
+      setEffectHandles(handles);
+      setEffectGroup(effRoot);
+
+      // Merge main model + effect mesh texture slots
+      const mergedMats = new Map<string, THREE.MeshStandardMaterial[]>(mainMatsBySlotRef.current);
+      for (const [k, list] of effMats) {
+        mergedMats.set(k, [...(mergedMats.get(k) || []), ...list]);
+      }
+      matsBySlotRef.current = mergedMats;
+
+      const combinedSlots = [...mainTexSlotsRef.current];
+      for (const es of effSlots) {
+        if (!combinedSlots.some((s) => s.slotKey === es.slotKey)) {
+          combinedSlots.push(es);
+        }
+      }
+      setTextureSlots(applySavedModsToMaterials(combinedSlots, mergedMats));
+    },
+    [applySavedModsToMaterials]
+  );
+
+  const selectCatalogEntry = useCallback(
+    async (entry: CatalogEntry) => {
+      const seq = ++loadSeqRef.current;
+      if (fireRafRef.current) {
+        cancelAnimationFrame(fireRafRef.current);
+        fireRafRef.current = null;
+      }
+      setFirePhase('idle');
+      setFireProgress(0);
+      setSelected(entry);
+      setLoadingMsg(`Đang tải ${entry.t}...`);
+
+      const store = storeRef.current;
+      moddedCanvasesRef.current.clear();
+      allArchivesRef.current.clear();
+      mainArchiveRef.current = null;
+      mainTexSlotsRef.current = [];
+      mainMatsBySlotRef.current = new Map();
+
+      const isEffStandalone = entry.id.startsWith('eff:');
+      const cleanId = isEffStandalone ? entry.id.slice(4) : entry.id;
+      const modelKey = isEffStandalone
+        ? `eff:${cleanId}`
+        : store.hasArchive(`obj:${cleanId}`)
+        ? `obj:${cleanId}`
+        : null;
+
+      let nextGroup: THREE.Group | null = null;
+      let nextMixer: THREE.AnimationMixer | null = null;
+      let nextStats: XMeshStats | null = null;
+
+      if (modelKey) {
+        const archive = await store.loadArchive(modelKey);
+        if (seq !== loadSeqRef.current) return;
+        if (archive) {
+          mainArchiveRef.current = archive;
+          allArchivesRef.current.set(modelKey, archive);
+          if (archive.meshBytes) {
+            const texMap = new Map(archive.textures.map((t) => [t.name, t.threeTex]));
+            const parsed = buildThreeFromX(
+              archive.meshBytes,
+              archive.textures.map((t) => t.name),
+              (n) => texMap.get(n) ?? null
+            );
+            nextGroup = parsed.group;
+            nextStats = parsed.stats;
+            if (parsed.clips.length > 0) {
+              nextMixer = new THREE.AnimationMixer(parsed.group);
+              nextMixer.clipAction(parsed.clips[0]).play();
+            }
+            for (const t of archive.textures) {
+              const slotKey = `${modelKey}:${t.name}`;
+              const mats = parsed.textureMaterials.get(t.name) || [];
+              mainMatsBySlotRef.current.set(slotKey, mats);
+              mainTexSlotsRef.current.push({
+                slotKey,
+                sourceModelKey: modelKey,
+                entryName: t.name,
+                entryType: t.type,
+                materialName: cleanId,
+                width: t.width,
+                height: t.height,
+                isEffectMesh: false,
+                isModded: false,
+                previewUrl: t.url,
+                originalUrl: t.url,
+                uvTriangles: parsed.uvByTexture.get(t.name) ?? null,
+              });
+            }
+          }
+        }
+      }
+
+      if (seq !== loadSeqRef.current) return;
+      setModelGroup(nextGroup);
+      setMixer(nextMixer);
+      setMeshStats(nextStats);
+
+      const oi = !isEffStandalone ? store.objectInfo[cleanId] : undefined;
+      const bcs = oi?.bc ?? [];
+      setBodyConditions(bcs);
+
+      // Pick best default BodyCondition: bullet -> Booster1 -> Landing -> first with effects -> 0
+      let defaultIdx = 0;
+      if (bcs.length > 0) {
+        const priority = ['bullet', 'booster1', 'landing', 'fire', 'stop', 'run'];
+        const found = priority
+          .map((p) => bcs.findIndex((b) => b.n.toLowerCase() === p && b.e.length > 0))
+          .find((i) => i >= 0);
+        if (found !== undefined) {
+          defaultIdx = found;
+        } else {
+          const anyWithEff = bcs.findIndex((b) => b.e.length > 0);
+          if (anyWithEff >= 0) defaultIdx = anyWithEff;
+        }
+      }
+      setActiveBcIndex(defaultIdx);
+
+      await loadBodyConditionEffects(bcs, defaultIdx, isEffStandalone ? cleanId : undefined);
+      if (seq !== loadSeqRef.current) return;
+      setLoadingMsg(null);
+    },
+    [loadBodyConditionEffects]
+  );
+
+  // Pick initial showcase item
+  const pickInitialItem = useCallback(
+    (cat: CatalogEntry[]) => {
+      const preferred =
+        cat.find((c) => c.id === '07002370') || // Trok missile
+        cat.find((c) => c.c === 'weapon' && c.ec >= 3) ||
+        cat.find((c) => c.c === 'gear' && c.ec > 0 && c.hm === 1) ||
+        cat[0];
+      if (preferred) {
+        void selectCatalogEntry(preferred);
+      }
+    },
+    [selectCatalogEntry]
+  );
+
+  // Boot online store
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        await storeRef.current.initOnline((msg) => setInitStatus(msg));
+        if (cancelled) return;
+        setStoreMode('online');
+        setCatalog(storeRef.current.catalog);
+        setInitStatus(null);
+        pickInitialItem(storeRef.current.catalog);
+      } catch (err) {
+        if (cancelled) return;
+        setInitStatus(`Lỗi tải asset: ${(err as Error).message}`);
+      }
+    })();
+    return () => {
+      cancelled = true;
+      disposeCurrentEffects();
+    };
+  }, [pickInitialItem]);
+
+  const handleOpenLocalFolder = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    try {
+      setInitStatus('Đang đọc thư mục PhiDoiLegend...');
+      await storeRef.current.initLocalFromFiles(files, (msg) => setInitStatus(msg));
+      setStoreMode('local');
+      setCatalog(storeRef.current.catalog);
+      setInitStatus(null);
+      pickInitialItem(storeRef.current.catalog);
+    } catch (err) {
+      setInitStatus(`Lỗi mở folder: ${(err as Error).message}`);
+    }
+  };
+
+  const handleSwitchOnline = async () => {
+    try {
+      setInitStatus('Đang chuyển về Online CDN...');
+      await storeRef.current.initOnline((msg) => setInitStatus(msg));
+      setStoreMode('online');
+      setCatalog(storeRef.current.catalog);
+      setInitStatus(null);
+      pickInitialItem(storeRef.current.catalog);
+    } catch (err) {
+      setInitStatus(`Lỗi: ${(err as Error).message}`);
+    }
+  };
+
+  const handleSelectBc = async (idx: number) => {
+    setActiveBcIndex(idx);
+    setLoadingMsg('Đang tải hiệu ứng...');
+    await loadBodyConditionEffects(bodyConditions, idx);
+    setLoadingMsg(null);
+  };
+
+  const hasWeaponSequence = useMemo(() => {
+    const names = new Set(bodyConditions.map((b) => b.n.toLowerCase()));
+    return names.has('bullet') && (names.has('fire') || names.has('hit'));
+  }, [bodyConditions]);
+
+  const handleTriggerFireSequence = () => {
+    if (!hasWeaponSequence) return;
+    if (fireRafRef.current) cancelAnimationFrame(fireRafRef.current);
+
+    const fireIdx = bodyConditions.findIndex((b) => b.n.toLowerCase() === 'fire');
+    const bulletIdx = bodyConditions.findIndex((b) => b.n.toLowerCase() === 'bullet');
+    const hitIdx = bodyConditions.findIndex((b) => b.n.toLowerCase() === 'hit');
+
+    const start = performance.now();
+    let lastPhase: 'idle' | 'fire' | 'bullet' | 'hit' = 'idle';
+
+    const step = (now: number) => {
+      const t = (now - start) / 1000;
+      if (t < 0.45 && fireIdx >= 0) {
+        if (lastPhase !== 'fire') {
+          lastPhase = 'fire';
+          setFirePhase('fire');
+          setActiveBcIndex(fireIdx);
+          void loadBodyConditionEffects(bodyConditions, fireIdx);
+        }
+        setFireProgress(t / 0.45);
+      } else if (t < 1.9 && bulletIdx >= 0) {
+        if (lastPhase !== 'bullet') {
+          lastPhase = 'bullet';
+          setFirePhase('bullet');
+          setActiveBcIndex(bulletIdx);
+          void loadBodyConditionEffects(bodyConditions, bulletIdx);
+        }
+        setFireProgress((t - 0.45) / 1.45);
+      } else if (t < 3.05 && hitIdx >= 0) {
+        if (lastPhase !== 'hit') {
+          lastPhase = 'hit';
+          setFirePhase('hit');
+          setActiveBcIndex(hitIdx);
+          void loadBodyConditionEffects(bodyConditions, hitIdx);
+        }
+        setFireProgress((t - 1.9) / 1.15);
+      } else {
+        setFirePhase('idle');
+        setFireProgress(0);
+        const restoreIdx = bulletIdx >= 0 ? bulletIdx : 0;
+        setActiveBcIndex(restoreIdx);
+        void loadBodyConditionEffects(bodyConditions, restoreIdx);
+        fireRafRef.current = null;
+        return;
+      }
+      fireRafRef.current = requestAnimationFrame(step);
+    };
+    fireRafRef.current = requestAnimationFrame(step);
+  };
+
+  const handleToggleEffect = (uid: string) => {
+    setEffectHandles((prev) =>
+      prev.map((h) => {
+        if (h.uid === uid) {
+          h.visible = !h.visible;
+          h.group.visible = h.visible;
+        }
+        return h;
+      })
+    );
+  };
+
+  // Skin Modding handlers
+  const applyCanvasToSlot = (slotKey: string, canvas: HTMLCanvasElement) => {
+    moddedCanvasesRef.current.set(slotKey, canvas);
+    const { threeTex, previewUrl } = canvasToThreeTexture(canvas);
+    const mats = matsBySlotRef.current.get(slotKey) || [];
+    for (const m of mats) {
+      m.map = threeTex;
+      m.needsUpdate = true;
+    }
+    setTextureSlots((prev) =>
+      prev.map((s) =>
+        s.slotKey === slotKey
+          ? { ...s, isModded: true, previewUrl, width: canvas.width, height: canvas.height }
+          : s
+      )
+    );
+  };
+
+  const handleUploadSkinFile = async (slotKey: string, file: File) => {
+    try {
+      const canvas = await fileToCanvas(file);
+      applyCanvasToSlot(slotKey, canvas);
+    } catch (err) {
+      alert(`Không đọc được ảnh skin: ${(err as Error).message}`);
+    }
+  };
+
+  const handleApplyHsvSkin = async (
+    slotKey: string,
+    hue: number,
+    sat: number,
+    bright: number
+  ) => {
+    const slot = textureSlots.find((s) => s.slotKey === slotKey);
+    if (!slot) return;
+    const canvas = await applyColorFilterToUrl(slot.originalUrl, hue, sat, bright);
+    applyCanvasToSlot(slotKey, canvas);
+  };
+
+  const handleResetSkin = (slotKey: string) => {
+    moddedCanvasesRef.current.delete(slotKey);
+    const slot = textureSlots.find((s) => s.slotKey === slotKey);
+    if (!slot) return;
+    const arch = allArchivesRef.current.get(slot.sourceModelKey);
+    const orig = arch?.textures.find((t) => t.name === slot.entryName);
+    if (orig) {
+      const mats = matsBySlotRef.current.get(slotKey) || [];
+      for (const m of mats) {
+        m.map = orig.threeTex;
+        m.needsUpdate = true;
+      }
+      setTextureSlots((prev) =>
+        prev.map((s) =>
+          s.slotKey === slotKey
+            ? { ...s, isModded: false, previewUrl: orig.url, width: orig.width, height: orig.height }
+            : s
+        )
+      );
+    }
+  };
+
+  const handleDownloadSlotPng = async (slot: TextureSlotInfo) => {
+    const canvas = moddedCanvasesRef.current.get(slot.slotKey) ?? (await urlToCanvas(slot.previewUrl));
+    const blob = await new Promise<Blob>((res) => canvas.toBlob((b) => res(b!), 'image/png'));
+    triggerBlobDownload(blob, `${slot.entryName}.png`);
+  };
+
+  const handleDownloadSlotUv = async (slot: TextureSlotInfo) => {
+    if (!slot.uvTriangles) return;
+    const blob = await renderUvWireframeBlob(slot.uvTriangles, 1024);
+    triggerBlobDownload(blob, `${slot.entryName}_UV.png`);
+  };
+
+  const handleExportArchive = async (modelKey: string) => {
+    const arch = allArchivesRef.current.get(modelKey);
+    if (!arch) return;
+    const bytes = await exportModdedObjArchive(arch, moddedCanvasesRef.current);
+    const stem = modelKey.replace(/^(obj|eff):/, '');
+    triggerBlobDownload(bytes, `${stem}.obj`);
+  };
+
+  const handleDownloadRawX = () => {
+    const raw = mainArchiveRef.current?.meshBytes;
+    if (!raw || !selected) return;
+    const { mode, body } = decompressXFile(raw);
+    const prefix = new TextEncoder().encode(
+      mode === 'bin' ? 'xof 0303bin 0032' : 'xof 0303txt 0032'
+    );
+    const out = new Uint8Array(prefix.length + body.length);
+    out.set(prefix, 0);
+    out.set(body, prefix.length);
+    triggerBlobDownload(out, `${selected.id.replace('eff:', '')}.x`);
+  };
+
+  const jumpToPrefix = (cat: CatalogEntry['c'], preferId?: string) => {
+    const hit =
+      (preferId && catalog.find((c) => c.id === preferId)) ||
+      catalog.find((c) => c.c === cat && c.ec > 0 && c.hm === 1) ||
+      catalog.find((c) => c.c === cat && c.hm === 1);
+    if (hit) void selectCatalogEntry(hit);
+  };
+
+  const cleanSelectedId = selected?.id.replace('eff:', '') ?? '';
+  const linkedItems = cleanSelectedId ? storeRef.current.itemsById[cleanSelectedId] || [] : [];
+
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="brand">
+          <Rocket size={18} color="#38bdf8" />
+          <span>PhiDoiLegend 3D Studio</span>
+          <span className="brand-badge">
+            {storeMode === 'online' ? 'Online Assets (100%)' : 'Local PhiDoiLegend'}
+          </span>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <button
+            className="btn btn-sm"
+            onClick={() => jumpToPrefix('weapon', '07002370')}
+            title="Xem mẫu Tên lửa Trok + Hiệu ứng bắn/nổ"
+          >
+            <Rocket size={12} color="#fcd34d" /> Tên lửa Trok
+          </button>
+          <button
+            className="btn btn-sm"
+            onClick={() => jumpToPrefix('gear', '12110600')}
+            title="Xem mẫu Giáp B-Gear + Booster"
+          >
+            <Shield size={12} color="#7dd3fc" /> Giáp & Booster
+          </button>
+          <button
+            className="btn btn-sm"
+            onClick={() => jumpToPrefix('monster', '02000000')}
+            title="Xem mẫu Quái / Boss"
+          >
+            <Skull size={12} color="#f43f5e" /> Quái / Boss
+          </button>
+
+          <input
+            ref={folderInputRef}
+            type="file"
+            style={{ display: 'none' }}
+            // @ts-expect-error webkitdirectory is supported in Chromium/Safari/Firefox
+            webkitdirectory=""
+            multiple
+            onChange={(e) => void handleOpenLocalFolder(e.target.files)}
+          />
+
+          <button
+            className="btn btn-sm btn-primary"
+            onClick={() => folderInputRef.current?.click()}
+            title="Mở thư mục game PhiDoiLegend trên máy để kiểm tra file .obj vừa mod"
+          >
+            <FolderOpen size={13} /> Mở folder PhiDoiLegend
+          </button>
+
+          {storeMode === 'local' && (
+            <button className="btn btn-sm" onClick={handleSwitchOnline}>
+              <Globe size={13} /> Quay lại Online
+            </button>
+          )}
+        </div>
+      </header>
+
+      {initStatus ? (
+        <div
+          style={{
+            flex: 1,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            flexDirection: 'column',
+            gap: 10,
+          }}
+        >
+          <div className="card" style={{ padding: '18px 26px', borderColor: 'var(--accent)' }}>
+            {initStatus}
+          </div>
+        </div>
+      ) : (
+        <main className="workspace">
+          <CatalogSidebar
+            catalog={catalog}
+            selectedId={selected?.id ?? null}
+            onSelect={(e) => void selectCatalogEntry(e)}
+          />
+
+          <Viewport3D
+            ref={viewportRef}
+            modelGroup={modelGroup}
+            effectGroup={effectGroup}
+            mixer={mixer}
+            effectHandles={effectHandles}
+            title={selected?.t ?? 'PhiDoiLegend'}
+            modelId={selected?.id ?? ''}
+            activeBodyConditionName={bodyConditions[activeBcIndex]?.n ?? null}
+            meshStats={meshStats}
+            loadingMsg={loadingMsg}
+            hasWeaponSequence={hasWeaponSequence}
+            onTriggerFireSequence={handleTriggerFireSequence}
+            firePhase={firePhase}
+            fireProgress={fireProgress}
+          />
+
+          <InspectorPanel
+            selected={selected}
+            bodyConditions={bodyConditions}
+            activeBcIndex={activeBcIndex}
+            onSelectBc={(i) => void handleSelectBc(i)}
+            effectHandles={effectHandles}
+            onToggleEffect={handleToggleEffect}
+            hasWeaponSequence={hasWeaponSequence}
+            onTriggerFireSequence={handleTriggerFireSequence}
+            textureSlots={textureSlots}
+            onUploadSkinFile={(k, f) => void handleUploadSkinFile(k, f)}
+            onApplyHsvSkin={(k, h, s, b) => void handleApplyHsvSkin(k, h, s, b)}
+            onResetSkin={handleResetSkin}
+            onDownloadSlotPng={(s) => void handleDownloadSlotPng(s)}
+            onDownloadSlotUv={(s) => void handleDownloadSlotUv(s)}
+            onExportArchive={(mk) => void handleExportArchive(mk)}
+            linkedItems={linkedItems}
+            meshStats={meshStats}
+            onDownloadRawX={handleDownloadRawX}
+            hasRawX={Boolean(mainArchiveRef.current?.meshBytes)}
+          />
+        </main>
+      )}
+    </div>
+  );
+}
+
+export default App;

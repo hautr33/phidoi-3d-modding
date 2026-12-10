@@ -1,0 +1,665 @@
+import * as THREE from 'three';
+import {
+  BodyConditionInfo,
+  CatalogCategory,
+  CatalogEntry,
+  EffectInfoEntry,
+  LinkedItemMeta,
+  ModelMeta,
+  ObjectEffectLink,
+  ObjectInfoEntry,
+  PacksIndex,
+} from '../types/assets';
+import { GameDataEntry, isXFilePayload, parseGameData } from './atumArchive';
+import { decodeTga, isTgaData } from './tgaCodec';
+
+export type StoreMode = 'online' | 'local';
+
+export interface LoadedArchiveData {
+  modelKey: string;
+  meshBytes: Uint8Array | null;
+  textures: {
+    name: string;
+    type: number;
+    width: number;
+    height: number;
+    url: string;
+    threeTex: THREE.Texture;
+  }[];
+}
+
+function decodeAscii(bytes: Uint8Array, start: number, len: number): string {
+  let end = 0;
+  while (end < len && bytes[start + end] !== 0) end++;
+  let s = '';
+  for (let i = 0; i < end; i++) s += String.fromCharCode(bytes[start + i]);
+  return s.trim();
+}
+
+function decodeCp1258(bytes: Uint8Array, start: number, len: number): string {
+  let end = 0;
+  while (end < len && bytes[start + end] !== 0) end++;
+  try {
+    const dec = new TextDecoder('windows-1258', { fatal: false });
+    return dec.decode(bytes.subarray(start, start + end)).replace(/\\[cytrgbmewCYTRGBMEW]/g, '').trim();
+  } catch {
+    return decodeAscii(bytes, start, end);
+  }
+}
+
+export class AssetStore {
+  public mode: StoreMode = 'online';
+  public catalog: CatalogEntry[] = [];
+  public objectInfo: Record<string, ObjectInfoEntry> = {};
+  public effectInfo: Record<string, EffectInfoEntry> = {};
+  public itemsById: Record<string, LinkedItemMeta[]> = {};
+
+  // Online mode indices
+  private packsIndex: PacksIndex | null = null;
+  private modelsMeta: Record<string, ModelMeta> = {};
+  private spreffIndex: Record<string, string> = {};
+
+  // Local mode files
+  private localObjFiles = new Map<string, File>(); // "obj:id" | "eff:id" -> File
+  private localSpreffMap = new Map<string, Uint8Array>();
+
+  // Caches
+  private blobCache = new Map<string, Uint8Array>();
+  private texUrlCache = new Map<string, string>();
+  private threeTexCache = new Map<string, THREE.Texture>();
+  private archiveCache = new Map<string, LoadedArchiveData>();
+  private fullPackFallback = new Map<string, Uint8Array>();
+
+  async initOnline(onProgress?: (msg: string) => void): Promise<void> {
+    this.mode = 'online';
+    this.clearRuntimeCaches();
+
+    onProgress?.('Đang tải danh mục model & hiệu ứng...');
+    const [packsIdx, modelsMeta, spreffIdx, objInfo, effInfo, catalog, itemsById] =
+      await Promise.all([
+        this.fetchJson<PacksIndex>('assets/packs-index.json'),
+        this.fetchJson<Record<string, ModelMeta>>('assets/models-meta.json'),
+        this.fetchJson<Record<string, string>>('assets/spreff-index.json'),
+        this.fetchJson<Record<string, ObjectInfoEntry>>('assets/objectinfo.json'),
+        this.fetchJson<Record<string, EffectInfoEntry>>('assets/effectinfo.json'),
+        this.fetchJson<CatalogEntry[]>('assets/catalog.json'),
+        this.fetchJson<Record<string, LinkedItemMeta[]>>('assets/items-by-id.json'),
+      ]);
+
+    this.packsIndex = packsIdx;
+    this.modelsMeta = modelsMeta;
+    this.spreffIndex = spreffIdx;
+    this.objectInfo = objInfo;
+    this.effectInfo = effInfo;
+    this.catalog = catalog;
+    this.itemsById = itemsById;
+  }
+
+  async initLocalFromFiles(
+    fileList: FileList | File[],
+    onProgress?: (msg: string) => void
+  ): Promise<void> {
+    this.mode = 'local';
+    this.clearRuntimeCaches();
+    this.localObjFiles.clear();
+    this.localSpreffMap.clear();
+
+    const files = Array.from(fileList);
+    let objInfFile: File | null = null;
+    let effInfFile: File | null = null;
+    let omiFile: File | null = null;
+    let spreffFile: File | null = null;
+    let steffFile: File | null = null;
+
+    for (const f of files) {
+      const rel = (f.webkitRelativePath || f.name).replace(/\\/g, '/').toLowerCase();
+      const base = f.name.toLowerCase();
+      const stem = base.replace(/\.[^.]+$/, '');
+      if (rel.includes('/res-obj/') && base.endsWith('.obj')) {
+        this.localObjFiles.set(`obj:${stem}`, f);
+      } else if (rel.includes('/res-eff/') && base.endsWith('.obj')) {
+        this.localObjFiles.set(`eff:${stem}`, f);
+      } else if (base === 'objectinfo.inf') {
+        objInfFile = f;
+      } else if (base === 'effectinfo.inf') {
+        effInfFile = f;
+      } else if (base === 'omi.tex') {
+        omiFile = f;
+      } else if (base === 'spreff.tex') {
+        spreffFile = f;
+      } else if (base === 'steff.tex') {
+        steffFile = f;
+      }
+    }
+
+    if (this.localObjFiles.size === 0) {
+      throw new Error('Không tìm thấy file .obj nào trong Res-obj/ hoặc Res-eff/');
+    }
+
+    onProgress?.('Đang đọc objectinfo.inf & effectinfo.inf...');
+    this.objectInfo = objInfFile
+      ? this.parseLocalObjectInfo(await objInfFile.arrayBuffer())
+      : {};
+    this.effectInfo = effInfFile
+      ? this.parseLocalEffectInfo(await effInfFile.arrayBuffer())
+      : {};
+
+    onProgress?.('Đang đọc spreff.tex...');
+    for (const sf of [spreffFile, steffFile]) {
+      if (!sf) continue;
+      for (const e of parseGameData(await sf.arrayBuffer())) {
+        this.localSpreffMap.set(e.name.toLowerCase(), e.data);
+      }
+    }
+
+    onProgress?.('Đang lập chỉ mục omi.tex & catalog...');
+    const { items, monsters } = omiFile
+      ? this.parseLocalOmi(await omiFile.arrayBuffer())
+      : { items: [], monsters: [] };
+
+    const monMap = new Map<string, string>();
+    for (const [mid, mname] of monsters) {
+      if (mname) monMap.set(String(mid).padStart(8, '0'), mname);
+    }
+
+    const resObjIds = new Set<string>();
+    for (const k of this.localObjFiles.keys()) {
+      if (k.startsWith('obj:')) resObjIds.add(k.slice(4));
+    }
+
+    const linked: Record<string, LinkedItemMeta[]> = {};
+    for (const [itemNum, kind, name, srcIdx] of items) {
+      if (!name) continue;
+      const sid = String(srcIdx).padStart(8, '0');
+      const candidates =
+        kind === 16
+          ? [`12${sid.slice(2)}`, sid]
+          : kind <= 15
+          ? [`07${sid.slice(2)}`, sid]
+          : [sid, `12${sid.slice(2)}`, `01${sid.slice(2)}`];
+      const target = candidates.find((c) => c in this.objectInfo || resObjIds.has(c));
+      if (target) {
+        (linked[target] ||= []).push({ id: itemNum, k: kind, n: name });
+      }
+    }
+    this.itemsById = linked;
+
+    const allIds = Array.from(new Set([...resObjIds, ...Object.keys(this.objectInfo)])).sort();
+    const cat: CatalogEntry[] = [];
+
+    for (const cid of allIds) {
+      const hasResObj = this.localObjFiles.has(`obj:${cid}`);
+      const oi = this.objectInfo[cid];
+      const effCount = oi ? oi.bc.reduce((acc, b) => acc + b.e.length, 0) : 0;
+      const bcNames = oi ? oi.bc.filter((b) => b.e.length > 0).map((b) => b.n) : [];
+      let hasEffMesh = false;
+      if (oi) {
+        for (const bc of oi.bc) {
+          for (const ef of bc.e) {
+            const einfo = this.effectInfo[ef.n.replace(/\.eff$/i, '')];
+            if (einfo && einfo.t === 0) {
+              const stem = einfo.obj.replace(/\.obj$/i, '').toLowerCase();
+              if (this.localObjFiles.has(`eff:${stem}`) || this.localObjFiles.has(`obj:${stem}`)) {
+                hasEffMesh = true;
+                break;
+              }
+            }
+          }
+          if (hasEffMesh) break;
+        }
+      }
+      if (!hasResObj && effCount === 0 && !hasEffMesh) continue;
+
+      const itList = linked[cid] || [];
+      const kinds = new Set(itList.map((i) => i.k));
+      let c: CatalogCategory = 'other';
+      if (cid.startsWith('07') || Array.from(kinds).some((k) => k <= 15)) c = 'weapon';
+      else if (cid.startsWith('12') || cid.startsWith('01') || kinds.has(16)) c = 'gear';
+      else if (cid.startsWith('02') || monMap.has(cid)) c = 'monster';
+      else if (cid.startsWith('03')) c = 'map';
+      else if (cid.startsWith('06')) c = 'effect';
+
+      const monTitle = monMap.get(cid);
+      let title = cid;
+      if (monTitle) title = monTitle;
+      else if (itList.length > 0) {
+        const clean = itList.find((x) => !x.n.includes('???'));
+        title = (clean || itList[0]).n;
+      } else if (oi?.f && oi.f !== `${cid}.obj` && oi.f !== cid) {
+        title = oi.f;
+      }
+
+      const an: string[] = [];
+      const seen = new Set([title]);
+      for (const it of itList) {
+        if (!seen.has(it.n) && an.length < 8) {
+          seen.add(it.n);
+          an.push(it.n);
+        }
+      }
+
+      cat.push({
+        id: cid,
+        t: title,
+        c,
+        hm: hasResObj || hasEffMesh ? 1 : 0,
+        ro: hasResObj ? 1 : 0,
+        ec: effCount,
+        bc: bcNames,
+        an,
+      });
+    }
+
+    for (const k of Array.from(this.localObjFiles.keys()).sort()) {
+      if (k.startsWith('eff:')) {
+        const eid = k.slice(4);
+        if (!(eid in this.objectInfo) && !resObjIds.has(eid)) {
+          cat.push({
+            id: `eff:${eid}`,
+            t: `Effect Mesh ${eid}`,
+            c: 'effect',
+            hm: 1,
+            ro: 0,
+            ec: eid in this.effectInfo ? 1 : 0,
+            bc: [],
+            an: [],
+          });
+        }
+      }
+    }
+
+    this.catalog = cat;
+  }
+
+  private clearRuntimeCaches() {
+    for (const u of this.texUrlCache.values()) {
+      URL.revokeObjectURL(u);
+    }
+    this.texUrlCache.clear();
+    for (const t of this.threeTexCache.values()) {
+      t.dispose();
+    }
+    this.threeTexCache.clear();
+    this.archiveCache.clear();
+    this.blobCache.clear();
+    this.fullPackFallback.clear();
+  }
+
+  private async fetchJson<T>(url: string): Promise<T> {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`Failed to load ${url}: HTTP ${res.status}`);
+    return res.json() as Promise<T>;
+  }
+
+  private async fetchPackSlice(key: string): Promise<Uint8Array | null> {
+    const cached = this.blobCache.get(key);
+    if (cached) return cached;
+    if (!this.packsIndex) return null;
+    const loc = this.packsIndex.entries[key];
+    if (!loc) return null;
+    const [packIdx, offset, length] = loc;
+    const packName = this.packsIndex.packs[packIdx];
+    if (!packName) return null;
+
+    const fullCached = this.fullPackFallback.get(packName);
+    if (fullCached) {
+      const slice = fullCached.slice(offset, offset + length);
+      this.blobCache.set(key, slice);
+      return slice;
+    }
+
+    const url = `assets/packs/${packName}`;
+    const res = await fetch(url, {
+      headers: { Range: `bytes=${offset}-${offset + length - 1}` },
+    });
+    if (!res.ok) throw new Error(`Failed to fetch ${key} from ${url}: ${res.status}`);
+    const buf = new Uint8Array(await res.arrayBuffer());
+    let slice: Uint8Array;
+    if (res.status === 206 && buf.byteLength === length) {
+      slice = buf;
+    } else if (buf.byteLength > length && res.status === 200) {
+      // Server ignored Range header; cache full pack to avoid re-downloading
+      this.fullPackFallback.set(packName, buf);
+      slice = buf.slice(offset, offset + length);
+    } else {
+      slice = buf.slice(0, length);
+    }
+    this.blobCache.set(key, slice);
+    return slice;
+  }
+
+  private async decodeImageBytesToTexture(
+    cacheKey: string,
+    rawBytes: Uint8Array
+  ): Promise<{ url: string; tex: THREE.Texture; width: number; height: number } | null> {
+    const existingTex = this.threeTexCache.get(cacheKey);
+    const existingUrl = this.texUrlCache.get(cacheKey);
+    if (existingTex && existingUrl) {
+      const img = existingTex.image as { width: number; height: number };
+      return { url: existingUrl, tex: existingTex, width: img.width, height: img.height };
+    }
+
+    try {
+      let url: string;
+      let width = 0;
+      let height = 0;
+      let threeTex: THREE.Texture;
+
+      if (isTgaData(rawBytes)) {
+        const imgData = decodeTga(rawBytes);
+        width = imgData.width;
+        height = imgData.height;
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d')!;
+        ctx.putImageData(imgData, 0, 0);
+        const blob = await new Promise<Blob>((resolve) =>
+          canvas.toBlob((b) => resolve(b!), 'image/png')
+        );
+        url = URL.createObjectURL(blob);
+        threeTex = new THREE.CanvasTexture(canvas);
+      } else {
+        const blob = new Blob([new Uint8Array(rawBytes)]);
+        url = URL.createObjectURL(blob);
+        const bmp = await createImageBitmap(blob);
+        width = bmp.width;
+        height = bmp.height;
+        threeTex = new THREE.Texture(bmp);
+      }
+
+      threeTex.colorSpace = THREE.SRGBColorSpace;
+      threeTex.flipY = true;
+      threeTex.wrapS = THREE.RepeatWrapping;
+      threeTex.wrapT = THREE.RepeatWrapping;
+      threeTex.needsUpdate = true;
+
+      this.texUrlCache.set(cacheKey, url);
+      this.threeTexCache.set(cacheKey, threeTex);
+      return { url, tex: threeTex, width, height };
+    } catch {
+      return null;
+    }
+  }
+
+  hasArchive(modelKey: string): boolean {
+    if (this.mode === 'online') {
+      return modelKey in this.modelsMeta;
+    }
+    return this.localObjFiles.has(modelKey);
+  }
+
+  async loadArchive(modelKey: string): Promise<LoadedArchiveData | null> {
+    const cached = this.archiveCache.get(modelKey);
+    if (cached) return cached;
+
+    if (this.mode === 'online') {
+      const meta = this.modelsMeta[modelKey];
+      if (!meta) return null;
+
+      const meshBytes = meta.m ? await this.fetchPackSlice(meta.m) : null;
+      const textures: LoadedArchiveData['textures'] = [];
+
+      await Promise.all(
+        meta.tx.map(async (tm) => {
+          const webpBytes = await this.fetchPackSlice(`tex:${tm.h}`);
+          if (!webpBytes) return;
+          const decoded = await this.decodeImageBytesToTexture(`tex:${tm.h}`, webpBytes);
+          if (!decoded) return;
+          textures.push({
+            name: tm.n,
+            type: tm.t,
+            width: decoded.width || tm.w,
+            height: decoded.height || tm.ht,
+            url: decoded.url,
+            threeTex: decoded.tex,
+          });
+        })
+      );
+
+      // Preserve original order
+      const orderMap = new Map(meta.tx.map((t, i) => [t.n, i]));
+      textures.sort((a, b) => (orderMap.get(a.name) ?? 0) - (orderMap.get(b.name) ?? 0));
+
+      const result: LoadedArchiveData = { modelKey, meshBytes, textures };
+      this.archiveCache.set(modelKey, result);
+      return result;
+    }
+
+    // Local Folder Mode
+    const file = this.localObjFiles.get(modelKey);
+    if (!file) return null;
+    const entries: GameDataEntry[] = parseGameData(await file.arrayBuffer());
+    let meshBytes: Uint8Array | null = null;
+    const textures: LoadedArchiveData['textures'] = [];
+
+    for (const e of entries) {
+      if (isXFilePayload(e.data)) {
+        meshBytes = e.data;
+      } else {
+        const decoded = await this.decodeImageBytesToTexture(
+          `local:${modelKey}:${e.name}`,
+          e.data
+        );
+        if (decoded) {
+          textures.push({
+            name: e.name,
+            type: e.type,
+            width: decoded.width,
+            height: decoded.height,
+            url: decoded.url,
+            threeTex: decoded.tex,
+          });
+        }
+      }
+    }
+
+    const result: LoadedArchiveData = { modelKey, meshBytes, textures };
+    this.archiveCache.set(modelKey, result);
+    return result;
+  }
+
+  async loadSpriteTexture(texName: string): Promise<THREE.Texture | null> {
+    const stem = texName
+      .replace(/\.[^.]+$/, '')
+      .trim()
+      .toLowerCase();
+    if (!stem) return null;
+
+    if (this.mode === 'online') {
+      const hash = this.spreffIndex[stem] || this.spreffIndex[texName.toLowerCase()];
+      if (!hash) return null;
+      const bytes = await this.fetchPackSlice(`tex:${hash}`);
+      if (!bytes) return null;
+      const decoded = await this.decodeImageBytesToTexture(`tex:${hash}`, bytes);
+      return decoded?.tex ?? null;
+    }
+
+    const localBytes = this.localSpreffMap.get(stem) || this.localSpreffMap.get(texName.toLowerCase());
+    if (!localBytes) return null;
+    const decoded = await this.decodeImageBytesToTexture(`spreff:${stem}`, localBytes);
+    return decoded?.tex ?? null;
+  }
+
+  // ---- Pure TS Local Binary Parsers (mirroring scripts/extract_assets.py) ----
+
+  private parseLocalObjectInfo(buf: ArrayBuffer): Record<string, ObjectInfoEntry> {
+    const out: Record<string, ObjectInfoEntry> = {};
+    for (const entry of parseGameData(buf)) {
+      const p = entry.data;
+      if (p.byteLength < 24) continue;
+      const dv = new DataView(p.buffer, p.byteOffset, p.byteLength);
+      const objFile = decodeAscii(p, 0, 20);
+      const bcCount = dv.getUint32(20, true);
+      let pos = 24;
+      const bcs: BodyConditionInfo[] = [];
+      for (let i = 0; i < bcCount; i++) {
+        if (pos + 88 > p.byteLength) break;
+        const lo = dv.getUint32(pos, true);
+        const hi = dv.getUint32(pos + 4, true);
+        const maskHex = '0x' + ((BigInt(hi) << 32n) | BigInt(lo)).toString(16);
+        const bcName = decodeAscii(p, pos + 8, 24);
+        const effCount = dv.getUint32(pos + 44, true);
+        const sf = dv.getUint32(pos + 56, true);
+        const ef = dv.getUint32(pos + 60, true);
+        const fpsRaw = dv.getFloat32(pos + 64, true);
+        const sound = decodeAscii(p, pos + 68, 20);
+        pos += 88;
+        const effs: ObjectEffectLink[] = [];
+        for (let j = 0; j < effCount; j++) {
+          if (pos + 96 > p.byteLength) break;
+          const et = dv.getUint32(pos, true);
+          const ename = decodeAscii(p, pos + 4, 20);
+          const px = dv.getFloat32(pos + 24, true);
+          const py = dv.getFloat32(pos + 28, true);
+          const pz = dv.getFloat32(pos + 32, true);
+          const tx = dv.getFloat32(pos + 36, true);
+          const ty = dv.getFloat32(pos + 40, true);
+          const tz = dv.getFloat32(pos + 44, true);
+          const ux = dv.getFloat32(pos + 48, true);
+          const uy = dv.getFloat32(pos + 52, true);
+          const uz = dv.getFloat32(pos + 56, true);
+          const waitT = dv.getFloat32(pos + 72, true);
+          const bb = dv.getUint32(pos + 80, true);
+          effs.push({
+            t: et,
+            n: ename,
+            p: [px, py, pz],
+            tg: [tx, ty, tz],
+            up: [ux, uy, uz],
+            w: waitT,
+            bb,
+          });
+          pos += 96;
+        }
+        bcs.push({
+          n: bcName,
+          m: maskHex,
+          sf,
+          ef,
+          fps: fpsRaw > 0 && fpsRaw < 1000 ? fpsRaw : 30,
+          s: sound,
+          e: effs,
+        });
+      }
+      out[entry.name] = { f: objFile, bc: bcs };
+    }
+    return out;
+  }
+
+  private parseLocalEffectInfo(buf: ArrayBuffer): Record<string, EffectInfoEntry> {
+    const out: Record<string, EffectInfoEntry> = {};
+    for (const entry of parseGameData(buf)) {
+      const p = entry.data;
+      if (p.byteLength < 12) continue;
+      const dv = new DataView(p.buffer, p.byteOffset, p.byteLength);
+      const t = dv.getUint32(8, true);
+      if (t === 0 && p.byteLength >= 124) {
+        const scale = dv.getFloat32(52, true);
+        out[entry.name] = {
+          t: 0,
+          obj: decodeAscii(p, 32, 20),
+          sc: Math.abs(scale) > 1e-4 && Math.abs(scale) < 1e4 ? scale : 1,
+          ov: dv.getFloat32(60, true),
+          tv: dv.getFloat32(64, true),
+          ct: dv.getFloat32(68, true),
+          ab: dv.getInt32(72, true),
+          c: [dv.getFloat32(76, true), dv.getFloat32(80, true), dv.getFloat32(84, true), dv.getFloat32(88, true)],
+          cs: [dv.getFloat32(92, true), dv.getFloat32(96, true), dv.getFloat32(100, true), dv.getFloat32(104, true)],
+          zb: dv.getUint32(108, true),
+          lp: dv.getUint32(112, true),
+          sb: dv.getUint32(116, true),
+          db: dv.getUint32(120, true),
+        };
+      } else if (t === 1 && p.byteLength >= 120) {
+        out[entry.name] = {
+          t: 1,
+          sz: dv.getFloat32(36, true),
+          tk: dv.getFloat32(40, true),
+          ct: dv.getFloat32(44, true),
+          ab: dv.getInt32(48, true),
+          c: [dv.getFloat32(52, true), dv.getFloat32(56, true), dv.getFloat32(60, true), dv.getFloat32(64, true)],
+          cs: [dv.getFloat32(68, true), dv.getFloat32(72, true), dv.getFloat32(76, true), dv.getFloat32(80, true)],
+          tc: dv.getUint32(88, true),
+          tx: decodeAscii(p, 92, 20),
+          sb: dv.getUint32(112, true),
+          db: dv.getUint32(116, true),
+        };
+      } else if (t === 2 && p.byteLength >= 640) {
+        const cnt = dv.getUint32(44, true);
+        const tx: string[] = [];
+        for (let k = 0; k < 20; k++) {
+          const tn = decodeAscii(p, 232 + k * 20, 20);
+          if (tn) tx.push(tn);
+        }
+        out[entry.name] = {
+          t: 2,
+          cnt: cnt > 0 && cnt <= 2000 ? cnt : 10,
+          sb: dv.getUint32(48, true),
+          db: dv.getUint32(52, true),
+          tk: dv.getFloat32(56, true),
+          et: dv.getFloat32(68, true),
+          el: dv.getFloat32(72, true),
+          pl: dv.getFloat32(76, true),
+          c: [dv.getFloat32(80, true), dv.getFloat32(84, true), dv.getFloat32(88, true), dv.getFloat32(92, true)],
+          cs: [dv.getFloat32(96, true), dv.getFloat32(100, true), dv.getFloat32(104, true), dv.getFloat32(108, true)],
+          sz: dv.getFloat32(136, true),
+          vl: dv.getFloat32(140, true),
+          ar: dv.getFloat32(144, true),
+          gr: dv.getFloat32(148, true),
+          ct: dv.getFloat32(152, true),
+          tx,
+        };
+      } else if (t === 3 && p.byteLength >= 480) {
+        const texNum = dv.getUint32(460, true);
+        const nCross = dv.getUint32(52, true);
+        const tx: string[] = [];
+        for (let k = 0; k < Math.min(Math.max(texNum, 1), 20); k++) {
+          const tn = decodeAscii(p, 60 + k * 20, 20);
+          if (tn) tx.push(tn);
+        }
+        out[entry.name] = {
+          t: 3,
+          nt: dv.getUint32(40, true),
+          ct: dv.getFloat32(44, true),
+          hs: dv.getFloat32(48, true),
+          nc: nCross > 0 && nCross <= 8 ? nCross : 1,
+          ab: dv.getUint32(464, true),
+          sb: dv.getUint32(468, true),
+          db: dv.getUint32(472, true),
+          zb: dv.getUint32(476, true),
+          tx,
+        };
+      }
+    }
+    return out;
+  }
+
+  private parseLocalOmi(buf: ArrayBuffer) {
+    const bytes = new Uint8Array(buf);
+    const dv = new DataView(buf);
+    const itemCount = dv.getUint32(4, true);
+    const items: [number, number, string, number][] = [];
+    let pos = 8;
+    for (let i = 0; i < itemCount && pos + 576 <= bytes.byteLength; i++) {
+      const id = dv.getUint32(pos, true);
+      const kind = bytes[pos + 4];
+      const name = decodeCp1258(bytes, pos + 5, 40);
+      const srcIdx = dv.getUint32(pos + 240, true);
+      items.push([id, kind, name, srcIdx]);
+      pos += 576;
+    }
+    const monsters: [number, string][] = [];
+    if (pos + 8 <= bytes.byteLength) {
+      const mCount = dv.getUint32(pos + 4, true);
+      pos += 8;
+      for (let i = 0; i < mCount && pos + 136 <= bytes.byteLength; i++) {
+        const mid = dv.getUint32(pos, true);
+        const mname = decodeCp1258(bytes, pos + 4, 40);
+        monsters.push([mid, mname]);
+        pos += 136;
+      }
+    }
+    return { items, monsters };
+  }
+}

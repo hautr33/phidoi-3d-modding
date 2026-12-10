@@ -1,0 +1,168 @@
+export type CatalogCategory = 'weapon' | 'gear' | 'monster' | 'effect' | 'map' | 'other';
+
+export interface CatalogEntry {
+  id: string;
+  /** Display title */
+  t: string;
+  /** Category */
+  c: CatalogCategory;
+  /** Has 3D mesh (main or effect mesh) */
+  hm: number;
+  /** Has direct Res-obj file */
+  ro: number;
+  /** Total attached effect count across all BodyConditions */
+  ec: number;
+  /** BodyCondition names that have effects */
+  bc: string[];
+  /** Additional linked item names */
+  an: string[];
+}
+
+export interface ModelTexMeta {
+  /** Archive entry name (up to 12 chars) */
+  n: string;
+  /** Original CGameData entry type */
+  t: number;
+  /** SHA-256 12-char hash for WebP lookup */
+  h: string;
+  /** Width */
+  w: number;
+  /** Height */
+  ht: number;
+}
+
+export interface ModelMeta {
+  /** Mesh pack key e.g. obj:12000100 or eff:06305200 */
+  m: string | null;
+  /** Textures inside the .obj archive */
+  tx: ModelTexMeta[];
+}
+
+export interface ObjectEffectLink {
+  /** Effect type: 0=ObjectAni, 1=SpriteAni, 2=ParticleSystem, 3=TraceAni */
+  t: number;
+  /** Effect filename e.g. 06305200.eff */
+  n: string;
+  /** Relative offset position [x,y,z] */
+  p: [number, number, number];
+  /** Target direction [x,y,z] */
+  tg: [number, number, number];
+  /** Up vector [x,y,z] */
+  up: [number, number, number];
+  /** Wait time */
+  w: number;
+  /** Use billboard */
+  bb: number;
+}
+
+export interface BodyConditionInfo {
+  /** BodyCondition name (fire, bullet, hit, Booster1, Landing, ...) */
+  n: string;
+  /** Bitmask hex */
+  m: string;
+  sf: number;
+  ef: number;
+  fps: number;
+  /** Sound wav filename */
+  s: string;
+  e: ObjectEffectLink[];
+}
+
+export interface ObjectInfoEntry {
+  f: string;
+  bc: BodyConditionInfo[];
+}
+
+export interface ObjectAniEffect {
+  t: 0;
+  obj: string;
+  sc: number;
+  ov: number;
+  tv: number;
+  ct: number;
+  ab: number;
+  c: [number, number, number, number];
+  cs: [number, number, number, number];
+  zb: number;
+  lp: number;
+  sb: number;
+  db: number;
+}
+
+export interface SpriteAniEffect {
+  t: 1;
+  sz: number;
+  tk: number;
+  ct: number;
+  ab: number;
+  c: [number, number, number, number];
+  cs: [number, number, number, number];
+  tc: number;
+  tx: string;
+  sb: number;
+  db: number;
+}
+
+export interface ParticleSystemEffect {
+  t: 2;
+  cnt: number;
+  sb: number;
+  db: number;
+  tk: number;
+  et: number;
+  el: number;
+  pl: number;
+  c: [number, number, number, number];
+  cs: [number, number, number, number];
+  sz: number;
+  vl: number;
+  ar: number;
+  gr: number;
+  ct: number;
+  tx: string[];
+}
+
+export interface TraceAniEffect {
+  t: 3;
+  nt: number;
+  ct: number;
+  hs: number;
+  nc: number;
+  ab: number;
+  sb: number;
+  db: number;
+  zb: number;
+  tx: string[];
+}
+
+export type EffectInfoEntry =
+  | ObjectAniEffect
+  | SpriteAniEffect
+  | ParticleSystemEffect
+  | TraceAniEffect;
+
+export interface PacksIndex {
+  packs: string[];
+  entries: Record<string, [number, number, number]>;
+}
+
+export interface LinkedItemMeta {
+  id: number;
+  k: number;
+  n: string;
+}
+
+export interface TextureSlotInfo {
+  slotKey: string;
+  sourceModelKey: string;
+  entryName: string;
+  entryType: number;
+  materialName: string;
+  width: number;
+  height: number;
+  isEffectMesh: boolean;
+  isModded: boolean;
+  previewUrl: string;
+  originalUrl: string;
+  uvTriangles: Float32Array | null;
+}

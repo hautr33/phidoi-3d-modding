@@ -1,0 +1,8 @@
+PhiDoiLegend/
+extracted/
+web/node_modules/
+web/dist/
+.DS_Store
+__pycache__/
+*.pyc
+.venv/
