@@ -350,12 +350,6 @@ async function buildSingleEffect(
               }
             }
           }
-        } else if (info.tv !== 0) {
-          for (const m of matsToAnimate) {
-            if (m.map) {
-              m.map.offset.y = (totalTime * info.tv * 0.15) % 1;
-            }
-          }
         }
         if (info.ct > 0 && (info.cs[0] !== 0 || info.cs[3] !== 0)) {
           const cycle = (totalTime % Math.max(info.ct * 10, 1.2)) / Math.max(info.ct * 10, 1.2);
