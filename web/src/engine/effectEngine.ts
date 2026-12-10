@@ -107,16 +107,22 @@ function getFallbackGlowTexture(): THREE.Texture {
   return tex;
 }
 
-function getBlending(destBlend: number, alphaBlend = 1): {
+function getBlending(destBlend: number, alphaBlend = 1, srcBlend = 0): {
   blending: THREE.Blending;
   transparent: boolean;
   depthWrite: boolean;
 } {
-  if (destBlend === 2) {
-    // D3DBLEND_ONE -> Additive glow
+  if (
+    destBlend === 2 ||
+    destBlend === 3 ||
+    destBlend === 4 ||
+    srcBlend === 2 ||
+    srcBlend === 3
+  ) {
+    // Black-background additive / linear-dodge glow
     return { blending: THREE.AdditiveBlending, transparent: true, depthWrite: false };
   }
-  if (destBlend === 6 || destBlend === 4 || alphaBlend > 0) {
+  if (destBlend === 6 || alphaBlend > 0) {
     return { blending: THREE.NormalBlending, transparent: true, depthWrite: false };
   }
   return { blending: THREE.NormalBlending, transparent: false, depthWrite: true };
@@ -378,7 +384,7 @@ async function buildSingleEffect(
   if (info.t === 1) {
     // SpriteAni
     const tex = (await store.loadSpriteTexture(info.tx)) ?? getFallbackGlowTexture();
-    const blendCfg = getBlending(info.db, info.ab);
+    const blendCfg = getBlending(info.db, info.ab, info.sb);
     const col = new THREE.Color(clamp01(info.c[0]), clamp01(info.c[1]), clamp01(info.c[2]));
     const mat = new THREE.SpriteMaterial({
       map: tex,
@@ -435,7 +441,7 @@ async function buildSingleEffect(
     ).filter((t): t is THREE.Texture => Boolean(t));
     const tex = loadedPartTexs[0] ?? getFallbackGlowTexture();
     let lastPartFrame = 0;
-    const blendCfg = getBlending(info.db, 1);
+    const isStandardAlpha = info.sb === 5 && info.db === 6;
     const maxParticles = Math.max(12, Math.min(180, info.cnt * 4));
     const positions = new Float32Array(maxParticles * 3);
     const colors = new Float32Array(maxParticles * 4);
@@ -484,7 +490,7 @@ async function buildSingleEffect(
       transparent: true,
       opacity: 1,
       alphaTest: 0.005,
-      blending: blendCfg.blending,
+      blending: isStandardAlpha ? THREE.NormalBlending : THREE.AdditiveBlending,
       depthWrite: false,
       sizeAttenuation: true,
     });
@@ -576,7 +582,7 @@ async function buildSingleEffect(
   ).filter((t): t is THREE.Texture => Boolean(t));
   const tex = loadedTraceTexs[0] ?? getFallbackGlowTexture();
   let lastTraceFrame = 0;
-  const blendCfg = getBlending(info.db, info.ab);
+  const blendCfg = getBlending(info.db, info.ab, info.sb);
   const segs = Math.max(6, Math.min(32, info.nt > 1 ? info.nt : 12));
   const halfSize = Math.max(0.15, Math.min(8, info.hs > 0 ? info.hs : 0.6));
   const nCross = Math.max(1, Math.min(3, info.nc || 2));
