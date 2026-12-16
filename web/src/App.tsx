@@ -645,6 +645,15 @@ export function App() {
     );
   };
 
+  const handleChangeEffectScale = (uid: string, scale: number) => {
+    setEffectHandles((prev) =>
+      prev.map((h) => {
+        if (h.uid === uid) h.setScale?.(scale);
+        return h;
+      })
+    );
+  };
+
   const handleChangeEffectColor = (uid: string, hex: string) => {
     setEffectHandles((prev) =>
       prev.map((h) => {
@@ -1144,6 +1153,7 @@ export function App() {
             onSelectBc={(i) => void handleSelectBc(i)}
             effectHandles={effectHandles}
             onToggleEffect={handleToggleEffect}
+            onChangeEffectScale={handleChangeEffectScale}
             onChangeEffectColor={handleChangeEffectColor}
             onChangeEffectAlpha={handleChangeEffectAlpha}
             onResetEffectColor={handleResetEffectColor}

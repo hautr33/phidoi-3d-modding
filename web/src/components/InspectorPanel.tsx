@@ -31,6 +31,7 @@ interface InspectorPanelProps {
   onSelectBc: (index: number) => void;
   effectHandles: ActiveEffectHandle[];
   onToggleEffect: (uid: string) => void;
+  onChangeEffectScale: (uid: string, scale: number) => void;
   onChangeEffectColor: (uid: string, hex: string) => void;
   onChangeEffectAlpha: (uid: string, alpha: number) => void;
   onResetEffectColor: (uid: string) => void;
@@ -67,6 +68,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onSelectBc,
   effectHandles,
   onToggleEffect,
+  onChangeEffectScale,
   onChangeEffectColor,
   onChangeEffectAlpha,
   onResetEffectColor,
@@ -358,6 +360,44 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                             <span>Tex: {info.tx[0]}</span>
                           )}
                         </div>
+
+                        {h.setScale && (
+                          <label
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 8,
+                              fontSize: 11,
+                              color: 'var(--text-dim)',
+                            }}
+                            title="Chỉnh kích thước riêng cho effect này"
+                          >
+                            <span style={{ minWidth: 84 }}>
+                              Kích thước {Math.round((h.currentScale ?? 1) * 100)}%
+                            </span>
+                            <input
+                              type="range"
+                              min={0.1}
+                              max={5}
+                              step={0.1}
+                              value={h.currentScale ?? 1}
+                              onChange={(e) =>
+                                onChangeEffectScale(h.uid, Number(e.target.value))
+                              }
+                              style={{ flex: 1, cursor: 'pointer' }}
+                            />
+                            {Math.abs((h.currentScale ?? 1) - 1) > 0.01 && (
+                              <button
+                                className="btn btn-sm"
+                                style={{ padding: '1px 5px', fontSize: 10 }}
+                                onClick={() => onChangeEffectScale(h.uid, 1)}
+                                title="Đặt lại kích thước 100%"
+                              >
+                                <RotateCcw size={10} />
+                              </button>
+                            )}
+                          </label>
+                        )}
 
                         {h.setAlpha && (
                           <label

@@ -21,6 +21,8 @@ export interface ActiveEffectHandle {
   currentColorHex: string;
   defaultAlpha?: number;
   currentAlpha?: number;
+  currentScale?: number;
+  setScale?: (scale: number) => void;
   setColor: (hex: string) => void;
   setAlpha?: (alpha: number) => void;
   resetColor: () => void;
@@ -174,6 +176,15 @@ function clamp01(v: number): number {
   return Math.max(0, Math.min(1, Number.isFinite(v) ? v : 1));
 }
 
+function attachScaleControl(handle: ActiveEffectHandle): void {
+  handle.currentScale = 1;
+  handle.setScale = (scale: number) => {
+    const next = Math.max(0.1, Math.min(5, Number.isFinite(scale) ? scale : 1));
+    handle.currentScale = next;
+    handle.group.scale.setScalar(next);
+  };
+}
+
 function computeEffectOrientation(link: ObjectEffectLink): THREE.Quaternion {
   const p = link.p ?? [0, 0, 0];
   const tg = link.tg ?? [0, 0, 1];
@@ -222,21 +233,23 @@ async function buildSingleEffect(
   const materialsBySlot = new Map<string, EffectMaterial[]>();
 
   if (!info) {
+    const unknownHandle: ActiveEffectHandle = {
+      uid,
+      link,
+      info: null,
+      typeLabel: 'Unknown',
+      group: effGroup,
+      visible: true,
+      defaultColorHex: '#38bdf8',
+      currentColorHex: '#38bdf8',
+      setColor: () => {},
+      resetColor: () => {},
+      update: () => {},
+      dispose: () => {},
+    };
+    attachScaleControl(unknownHandle);
     return {
-      handle: {
-        uid,
-        link,
-        info: null,
-        typeLabel: 'Unknown',
-        group: effGroup,
-        visible: true,
-        defaultColorHex: '#38bdf8',
-        currentColorHex: '#38bdf8',
-        setColor: () => {},
-        resetColor: () => {},
-        update: () => {},
-        dispose: () => {},
-      },
+      handle: unknownHandle,
       texSlots,
       materialsBySlot,
     };
@@ -418,6 +431,7 @@ async function buildSingleEffect(
         disposeObject3D(effGroup);
       },
     };
+    attachScaleControl(objHandle);
     return {
       handle: objHandle,
       texSlots,
@@ -472,6 +486,7 @@ async function buildSingleEffect(
         mat.dispose();
       },
     };
+    attachScaleControl(sprHandle);
     return {
       handle: sprHandle,
       texSlots,
@@ -536,6 +551,7 @@ async function buildSingleEffect(
           for (const cr of childResults) cr.handle.dispose();
         },
       };
+      attachScaleControl(nestedHandle);
       return {
         handle: nestedHandle,
         texSlots,
@@ -677,6 +693,7 @@ async function buildSingleEffect(
         mat.dispose();
       },
     };
+    attachScaleControl(partHandle);
     return {
       handle: partHandle,
       texSlots,
@@ -837,6 +854,7 @@ async function buildSingleEffect(
       for (const texture of traceTexs) texture.dispose();
     },
   };
+  attachScaleControl(traceHandle);
   return {
     handle: traceHandle,
     texSlots,
