@@ -661,6 +661,8 @@ async function buildSingleEffect(
       texture.wrapT = THREE.RepeatWrapping;
       texture.repeat.y = -Math.abs(texture.repeat.y || 1);
       texture.offset.y = 1;
+      texture.center.set(0.5, 0.5);
+      texture.rotation = Math.PI;
       texture.needsUpdate = true;
       return texture;
     }
