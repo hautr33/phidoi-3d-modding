@@ -237,8 +237,10 @@ def parse_effectinfo(path: Path) -> dict[str, Any]:
             }
         elif e_type == 3 and len(p) >= 480:
             # TraceAniData
-            n_trace, create_t, half_sz, n_cross = struct.unpack_from("<IffI", p, 40)
-            tex_num, alpha_blend, src_blend, dst_blend, zbuf = struct.unpack_from(
+            n_trace, create_t, half_sz, tex_num, tex_anim_time = struct.unpack_from(
+                "<IffIf", p, 40
+            )
+            n_cross, alpha_blend, src_blend, dst_blend, zbuf = struct.unpack_from(
                 "<5I", p, 460
             )
             texs = []
@@ -251,6 +253,8 @@ def parse_effectinfo(path: Path) -> dict[str, Any]:
                 "nt": int(n_trace),
                 "ct": round(create_t, 4),
                 "hs": round(half_sz, 4),
+                "tn": int(tex_num) if 0 < tex_num <= 20 else 1,
+                "ta": round(tex_anim_time, 4),
                 "nc": int(n_cross) if 0 < n_cross <= 8 else 1,
                 "ab": int(alpha_blend),
                 "sb": int(src_blend),

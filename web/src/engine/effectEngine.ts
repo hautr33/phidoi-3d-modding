@@ -646,18 +646,20 @@ async function buildSingleEffect(
     };
   }
 
-  // info.t === 3: TraceAni: Crossed ribbon trail
+  // info.t === 3: TraceAni uses a textured strip; the texture's U axis runs
+  // along the trail and V runs across its width. `nt` is history length,
+  // `tn` is the texture-frame count, and `nc` is crossed ribbon planes.
   const loadedTraceTexs = (
     await Promise.all(info.tx.map((tn) => (tn ? store.loadSpriteTexture(tn) : Promise.resolve(null))))
   ).filter((t): t is THREE.Texture => Boolean(t));
   const tex = loadedTraceTexs[0] ?? getFallbackGlowTexture();
   let lastTraceFrame = 0;
   const blendCfg = getBlending(info.db, info.ab, info.sb);
-  const segs = Math.max(6, Math.min(32, info.nt > 1 ? info.nt : 12));
-  const halfSize = Math.max(0.15, Math.min(8, info.hs > 0 ? info.hs : 0.6));
-  const nCross = Math.max(2, Math.min(3, info.nc || 2));
+  const segs = Math.max(2, Math.min(256, Math.round(info.nt) || 12));
+  const halfSize = Math.max(0.01, Math.min(100, info.hs > 0 ? info.hs : 0.6));
+  const nCross = Math.max(1, Math.min(8, Math.round(info.nc) || 1));
   const segStep = Math.max(halfSize * 0.9, 1.5);
-  const sampleInterval = Math.max(0.03, Math.min(0.08, info.ct > 0.005 ? info.ct * 0.5 : 0.045));
+  const sampleInterval = Math.max(1 / 120, Math.min(10, info.ct > 0 ? info.ct : 0.045));
   let sampleAcc = 0;
 
   const history: THREE.Vector3[] = [];
@@ -674,11 +676,11 @@ async function buildSingleEffect(
   for (let c = 0; c < nCross; c++) {
     const vBase = c * vertsPerRibbon;
     for (let s = 0; s < segs; s++) {
-      const v = 0.01 + (s / (segs - 1)) * 0.98;
-      uvs[(vBase + s * 2) * 2] = 0.01;
-      uvs[(vBase + s * 2) * 2 + 1] = v;
-      uvs[(vBase + s * 2 + 1) * 2] = 0.99;
-      uvs[(vBase + s * 2 + 1) * 2 + 1] = v;
+      const u = 0.01 + (s / (segs - 1)) * 0.98;
+      uvs[(vBase + s * 2) * 2] = u;
+      uvs[(vBase + s * 2) * 2 + 1] = 0.01;
+      uvs[(vBase + s * 2 + 1) * 2] = u;
+      uvs[(vBase + s * 2 + 1) * 2 + 1] = 0.99;
       if (s < segs - 1) {
         const a = vBase + s * 2;
         const b = a + 1;
@@ -730,9 +732,9 @@ async function buildSingleEffect(
       traceHandle.setColor('#ffffff');
     },
     update: (dt, totalTime, windDriftSpeed) => {
-      if (loadedTraceTexs.length >= 2) {
-        const fps = info.ct > 0.01 ? Math.min(30, 1 / info.ct) : 12;
-        const fIdx = Math.floor(totalTime * fps) % loadedTraceTexs.length;
+      const traceFrameCount = Math.min(info.tn || loadedTraceTexs.length, loadedTraceTexs.length);
+      if (traceFrameCount >= 2 && info.ta > 0) {
+        const fIdx = Math.floor(totalTime / info.ta) % traceFrameCount;
         if (fIdx !== lastTraceFrame) {
           lastTraceFrame = fIdx;
           mat.map = loadedTraceTexs[fIdx];
@@ -778,10 +780,9 @@ async function buildSingleEffect(
         const oy = Math.sin(angle) * halfSize;
         const vBase = c * vertsPerRibbon;
         for (let s = 0; s < segs; s++) {
-          const taper = 1 - (s / segs) * 0.65;
           const pt = history[s];
-          posAttr.setXYZ(vBase + s * 2, pt.x - ox * taper, pt.y - oy * taper, pt.z);
-          posAttr.setXYZ(vBase + s * 2 + 1, pt.x + ox * taper, pt.y + oy * taper, pt.z);
+          posAttr.setXYZ(vBase + s * 2, pt.x - ox, pt.y - oy, pt.z);
+          posAttr.setXYZ(vBase + s * 2 + 1, pt.x + ox, pt.y + oy, pt.z);
         }
       }
       posAttr.needsUpdate = true;

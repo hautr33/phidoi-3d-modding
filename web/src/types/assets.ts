@@ -127,9 +127,17 @@ export interface ParticleSystemEffect {
 
 export interface TraceAniEffect {
   t: 3;
+  /** Number of history samples retained in the trail */
   nt: number;
+  /** Trail sample creation interval in seconds */
   ct: number;
+  /** Half width of the trail ribbon */
   hs: number;
+  /** Number of texture frames */
+  tn: number;
+  /** Texture frame animation interval in seconds */
+  ta: number;
+  /** Number of crossed ribbon planes */
   nc: number;
   ab: number;
   sb: number;

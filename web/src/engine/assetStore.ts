@@ -76,6 +76,13 @@ function decodeCp1258(bytes: Uint8Array, start: number, len: number): string {
   }
 }
 
+// Robust path check: `webkitRelativePath` (file-input fallback) has no leading
+// slash, while the directory-handle walk builds `/dir/...` paths. Compare path
+// segments instead of relying on a leading `/`.
+function hasPathSegment(rel: string, segment: string): boolean {
+  return rel.split('/').includes(segment);
+}
+
 export class AssetStore {
   public mode: StoreMode = 'online';
   public catalog: CatalogEntry[] = [];
@@ -186,9 +193,9 @@ export class AssetStore {
       const base = f.name.toLowerCase();
       const stem = base.replace(/\.[^.]+$/, '');
       const getter = () => Promise.resolve(f);
-      if (rel.includes('/res-obj/') && base.endsWith('.obj')) {
+      if (hasPathSegment(rel, 'res-obj') && base.endsWith('.obj')) {
         objFiles.set(`obj:${stem}`, getter);
-      } else if (rel.includes('/res-eff/') && base.endsWith('.obj')) {
+      } else if (hasPathSegment(rel, 'res-eff') && base.endsWith('.obj')) {
         objFiles.set(`eff:${stem}`, getter);
       } else if (base === 'objectinfo.inf') {
         special.objInfFile = getter;
@@ -242,9 +249,9 @@ export class AssetStore {
         const getter = () => fh.getFile();
         const rel = `${relPrefix}/${lower}`;
         const stem = lower.replace(/\.[^.]+$/, '');
-        if (rel.includes('/res-obj/') && lower.endsWith('.obj')) {
+        if (hasPathSegment(rel, 'res-obj') && lower.endsWith('.obj')) {
           objFiles.set(`obj:${stem}`, getter);
-        } else if (rel.includes('/res-eff/') && lower.endsWith('.obj')) {
+        } else if (hasPathSegment(rel, 'res-eff') && lower.endsWith('.obj')) {
           objFiles.set(`eff:${stem}`, getter);
         } else if (lower === 'objectinfo.inf') {
           special.objInfFile = getter;
@@ -989,8 +996,8 @@ export class AssetStore {
           tx,
         };
       } else if (t === 3 && p.byteLength >= 480) {
-        const texNum = dv.getUint32(460, true);
-        const nCross = dv.getUint32(52, true);
+        const texNum = dv.getUint32(52, true);
+        const nCross = dv.getUint32(460, true);
         const tx: string[] = [];
         for (let k = 0; k < Math.min(Math.max(texNum, 1), 20); k++) {
           const tn = decodeAscii(p, 60 + k * 20, 20);
@@ -1001,6 +1008,8 @@ export class AssetStore {
           nt: dv.getUint32(40, true),
           ct: dv.getFloat32(44, true),
           hs: dv.getFloat32(48, true),
+          tn: texNum > 0 && texNum <= 20 ? texNum : 1,
+          ta: dv.getFloat32(56, true),
           nc: nCross > 0 && nCross <= 8 ? nCross : 1,
           ab: dv.getUint32(464, true),
           sb: dv.getUint32(468, true),
