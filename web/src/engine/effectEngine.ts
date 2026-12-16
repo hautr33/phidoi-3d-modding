@@ -679,14 +679,14 @@ async function buildSingleEffect(
     for (let s = 0; s < segs; s++) {
       const u = 0.01 + (s / (segs - 1)) * 0.98;
       const vertex = vBase + s * 3;
-      // The centerline uses one texture edge; both outer edges use the other.
-      // This mirrors one copy into each half of the ribbon.
+      // Flip the texture vertically while keeping mirrored copies symmetric:
+      // the centerline uses one edge and both outer edges use the other.
       uvs[vertex * 2] = u;
-      uvs[vertex * 2 + 1] = 0.01;
+      uvs[vertex * 2 + 1] = 0.99;
       uvs[(vertex + 1) * 2] = u;
-      uvs[(vertex + 1) * 2 + 1] = 0.99;
+      uvs[(vertex + 1) * 2 + 1] = 0.01;
       uvs[(vertex + 2) * 2] = u;
-      uvs[(vertex + 2) * 2 + 1] = 0.01;
+      uvs[(vertex + 2) * 2 + 1] = 0.99;
       if (s < segs - 1) {
         const left0 = vertex;
         const center0 = vertex + 1;
