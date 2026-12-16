@@ -653,7 +653,19 @@ async function buildSingleEffect(
   const loadedTraceTexs = (
     await Promise.all(info.tx.map((tn) => (tn ? store.loadSpriteTexture(tn) : Promise.resolve(null))))
   ).filter((t): t is THREE.Texture => Boolean(t));
-  const tex = loadedTraceTexs[0] ?? getFallbackGlowTexture();
+  // Flip a Trace-only clone vertically; AssetStore textures are shared by
+  // other effects, so never change their UV transform in place.
+  const traceTexs = (loadedTraceTexs.length ? loadedTraceTexs : [getFallbackGlowTexture()]).map(
+    (source) => {
+      const texture = source.clone();
+      texture.wrapT = THREE.RepeatWrapping;
+      texture.repeat.y = -Math.abs(texture.repeat.y || 1);
+      texture.offset.y = 1;
+      texture.needsUpdate = true;
+      return texture;
+    }
+  );
+  const tex = traceTexs[0];
   let lastTraceFrame = 0;
   const blendCfg = getBlending(info.db, info.ab, info.sb);
   const segs = Math.max(2, Math.min(256, Math.round(info.nt) || 12));
@@ -745,12 +757,12 @@ async function buildSingleEffect(
       traceHandle.setColor('#ffffff');
     },
     update: (dt, totalTime, windDriftSpeed) => {
-      const traceFrameCount = Math.min(info.tn || loadedTraceTexs.length, loadedTraceTexs.length);
+      const traceFrameCount = Math.min(info.tn || traceTexs.length, traceTexs.length);
       if (traceFrameCount >= 2 && info.ta > 0) {
         const fIdx = Math.floor(totalTime / info.ta) % traceFrameCount;
         if (fIdx !== lastTraceFrame) {
           lastTraceFrame = fIdx;
-          mat.map = loadedTraceTexs[fIdx];
+          mat.map = traceTexs[fIdx];
           mat.needsUpdate = true;
         }
       }
@@ -805,6 +817,7 @@ async function buildSingleEffect(
     dispose: () => {
       geom.dispose();
       mat.dispose();
+      for (const texture of traceTexs) texture.dispose();
     },
   };
   return {
