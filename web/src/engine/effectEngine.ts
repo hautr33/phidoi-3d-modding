@@ -646,9 +646,10 @@ async function buildSingleEffect(
     };
   }
 
-  // info.t === 3: TraceAni uses a textured strip; the texture's U axis runs
-  // along the trail and V runs across its width. `nt` is history length,
-  // `tn` is the texture-frame count, and `nc` is crossed ribbon planes.
+  // info.t === 3: TraceAni uses a textured strip; U runs along the trail.
+  // Mirror the texture across the ribbon centerline so the same texture is
+  // duplicated symmetrically on both sides, as the game client does.
+  // `nt` is history length, `tn` is texture-frame count, `nc` is cross planes.
   const loadedTraceTexs = (
     await Promise.all(info.tx.map((tn) => (tn ? store.loadSpriteTexture(tn) : Promise.resolve(null))))
   ).filter((t): t is THREE.Texture => Boolean(t));
@@ -667,7 +668,7 @@ async function buildSingleEffect(
     history.push(new THREE.Vector3(0, 0, -i * segStep));
   }
 
-  const vertsPerRibbon = segs * 2;
+  const vertsPerRibbon = segs * 3;
   const totalVerts = vertsPerRibbon * nCross;
   const positions = new Float32Array(totalVerts * 3);
   const uvs = new Float32Array(totalVerts * 2);
@@ -677,16 +678,28 @@ async function buildSingleEffect(
     const vBase = c * vertsPerRibbon;
     for (let s = 0; s < segs; s++) {
       const u = 0.01 + (s / (segs - 1)) * 0.98;
-      uvs[(vBase + s * 2) * 2] = u;
-      uvs[(vBase + s * 2) * 2 + 1] = 0.01;
-      uvs[(vBase + s * 2 + 1) * 2] = u;
-      uvs[(vBase + s * 2 + 1) * 2 + 1] = 0.99;
+      const vertex = vBase + s * 3;
+      // The centerline uses one texture edge; both outer edges use the other.
+      // This mirrors one copy into each half of the ribbon.
+      uvs[vertex * 2] = u;
+      uvs[vertex * 2 + 1] = 0.01;
+      uvs[(vertex + 1) * 2] = u;
+      uvs[(vertex + 1) * 2 + 1] = 0.99;
+      uvs[(vertex + 2) * 2] = u;
+      uvs[(vertex + 2) * 2 + 1] = 0.01;
       if (s < segs - 1) {
-        const a = vBase + s * 2;
-        const b = a + 1;
-        const d = a + 2;
-        const e = a + 3;
-        indices.push(a, b, d, b, e, d);
+        const left0 = vertex;
+        const center0 = vertex + 1;
+        const right0 = vertex + 2;
+        const left1 = vertex + 3;
+        const center1 = vertex + 4;
+        const right1 = vertex + 5;
+        indices.push(
+          left0, center0, left1,
+          center0, center1, left1,
+          center0, right0, center1,
+          right0, right1, center1
+        );
       }
     }
   }
@@ -781,8 +794,10 @@ async function buildSingleEffect(
         const vBase = c * vertsPerRibbon;
         for (let s = 0; s < segs; s++) {
           const pt = history[s];
-          posAttr.setXYZ(vBase + s * 2, pt.x - ox, pt.y - oy, pt.z);
-          posAttr.setXYZ(vBase + s * 2 + 1, pt.x + ox, pt.y + oy, pt.z);
+          const vertex = vBase + s * 3;
+          posAttr.setXYZ(vertex, pt.x - ox, pt.y - oy, pt.z);
+          posAttr.setXYZ(vertex + 1, pt.x, pt.y, pt.z);
+          posAttr.setXYZ(vertex + 2, pt.x + ox, pt.y + oy, pt.z);
         }
       }
       posAttr.needsUpdate = true;
