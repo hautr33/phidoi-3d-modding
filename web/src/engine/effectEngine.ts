@@ -107,6 +107,44 @@ function getFallbackGlowTexture(): THREE.Texture {
   return tex;
 }
 
+function makeSymmetricTraceTexture(source: THREE.Texture): THREE.Texture {
+  const image = source.image as {
+    width?: number;
+    height?: number;
+    naturalWidth?: number;
+    naturalHeight?: number;
+  } & CanvasImageSource;
+  const width = image.width || image.naturalWidth || 0;
+  const height = image.height || image.naturalHeight || 0;
+  if (!width || !height) return source.clone();
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height * 2;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return source.clone();
+
+  // First half: original texture. Second half: a vertical flip of the same
+  // texture. The shared edge makes the bright centerline symmetric.
+  ctx.drawImage(image, 0, 0, width, height);
+  ctx.save();
+  ctx.translate(0, height * 2);
+  ctx.scale(1, -1);
+  ctx.drawImage(image, 0, 0, width, height);
+  ctx.restore();
+
+  const combined = new THREE.CanvasTexture(canvas);
+  combined.colorSpace = source.colorSpace;
+  combined.flipY = source.flipY;
+  combined.wrapS = source.wrapS;
+  combined.wrapT = THREE.ClampToEdgeWrapping;
+  combined.magFilter = source.magFilter;
+  combined.minFilter = source.minFilter;
+  combined.generateMipmaps = source.generateMipmaps;
+  combined.needsUpdate = true;
+  return combined;
+}
+
 export function getBlending(destBlend: number, alphaBlend = 1, srcBlend = 0): {
   blending: THREE.Blending;
   transparent: boolean;
@@ -647,16 +685,15 @@ async function buildSingleEffect(
   }
 
   // info.t === 3: TraceAni uses a textured strip; U runs along the trail.
-  // The ribbon's two halves sample the source texture in opposite V
-  // directions, equivalent to flipping it vertically and joining both copies
-  // at the centerline (as in the Trace texture reference).
+  // Build the doubled texture explicitly: original in one half, vertically
+  // flipped copy in the other, joined along the ribbon centerline.
   // `nt` is history length, `tn` is texture-frame count, `nc` is cross planes.
   const loadedTraceTexs = (
     await Promise.all(info.tx.map((tn) => (tn ? store.loadSpriteTexture(tn) : Promise.resolve(null))))
   ).filter((t): t is THREE.Texture => Boolean(t));
-  // AssetStore textures are shared/cached; UV mirroring avoids mutating or
-  // cloning the shared image.
-  const traceTexs = loadedTraceTexs.length ? loadedTraceTexs : [getFallbackGlowTexture()];
+  const traceTexs = (loadedTraceTexs.length ? loadedTraceTexs : [getFallbackGlowTexture()]).map(
+    makeSymmetricTraceTexture
+  );
   const tex = traceTexs[0];
   let lastTraceFrame = 0;
   const blendCfg = getBlending(info.db, info.ab, info.sb);
@@ -672,7 +709,7 @@ async function buildSingleEffect(
     history.push(new THREE.Vector3(0, 0, -i * segStep));
   }
 
-  const vertsPerRibbon = segs * 3;
+  const vertsPerRibbon = segs * 2;
   const totalVerts = vertsPerRibbon * nCross;
   const positions = new Float32Array(totalVerts * 3);
   const uvs = new Float32Array(totalVerts * 2);
@@ -682,28 +719,17 @@ async function buildSingleEffect(
     const vBase = c * vertsPerRibbon;
     for (let s = 0; s < segs; s++) {
       const u = 0.01 + (s / (segs - 1)) * 0.98;
-      const vertex = vBase + s * 3;
-      // One copy maps outer-edge -> centerline; the mirrored copy maps
-      // centerline -> outer-edge. The center joins the same texture edge.
+      const vertex = vBase + s * 2;
       uvs[vertex * 2] = u;
       uvs[vertex * 2 + 1] = 0.01;
       uvs[(vertex + 1) * 2] = u;
       uvs[(vertex + 1) * 2 + 1] = 0.99;
-      uvs[(vertex + 2) * 2] = u;
-      uvs[(vertex + 2) * 2 + 1] = 0.01;
       if (s < segs - 1) {
         const left0 = vertex;
-        const center0 = vertex + 1;
-        const right0 = vertex + 2;
-        const left1 = vertex + 3;
-        const center1 = vertex + 4;
-        const right1 = vertex + 5;
-        indices.push(
-          left0, center0, left1,
-          center0, center1, left1,
-          center0, right0, center1,
-          right0, right1, center1
-        );
+        const right0 = vertex + 1;
+        const left1 = vertex + 2;
+        const right1 = vertex + 3;
+        indices.push(left0, right0, left1, right0, right1, left1);
       }
     }
   }
@@ -798,10 +824,9 @@ async function buildSingleEffect(
         const vBase = c * vertsPerRibbon;
         for (let s = 0; s < segs; s++) {
           const pt = history[s];
-          const vertex = vBase + s * 3;
+          const vertex = vBase + s * 2;
           posAttr.setXYZ(vertex, pt.x - ox, pt.y - oy, pt.z);
-          posAttr.setXYZ(vertex + 1, pt.x, pt.y, pt.z);
-          posAttr.setXYZ(vertex + 2, pt.x + ox, pt.y + oy, pt.z);
+          posAttr.setXYZ(vertex + 1, pt.x + ox, pt.y + oy, pt.z);
         }
       }
       posAttr.needsUpdate = true;
@@ -809,6 +834,7 @@ async function buildSingleEffect(
     dispose: () => {
       geom.dispose();
       mat.dispose();
+      for (const texture of traceTexs) texture.dispose();
     },
   };
   return {
