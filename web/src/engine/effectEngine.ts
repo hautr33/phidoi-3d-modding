@@ -647,26 +647,16 @@ async function buildSingleEffect(
   }
 
   // info.t === 3: TraceAni uses a textured strip; U runs along the trail.
-  // Mirror the texture across the ribbon centerline so the same texture is
-  // duplicated symmetrically on both sides, as the game client does.
+  // The ribbon's two halves sample the source texture in opposite V
+  // directions, equivalent to flipping it vertically and joining both copies
+  // at the centerline (as in the Trace texture reference).
   // `nt` is history length, `tn` is texture-frame count, `nc` is cross planes.
   const loadedTraceTexs = (
     await Promise.all(info.tx.map((tn) => (tn ? store.loadSpriteTexture(tn) : Promise.resolve(null))))
   ).filter((t): t is THREE.Texture => Boolean(t));
-  // Flip a Trace-only clone vertically; AssetStore textures are shared by
-  // other effects, so never change their UV transform in place.
-  const traceTexs = (loadedTraceTexs.length ? loadedTraceTexs : [getFallbackGlowTexture()]).map(
-    (source) => {
-      const texture = source.clone();
-      texture.wrapT = THREE.RepeatWrapping;
-      texture.repeat.y = -Math.abs(texture.repeat.y || 1);
-      texture.offset.y = 1;
-      texture.center.set(0.5, 0.5);
-      texture.rotation = Math.PI;
-      texture.needsUpdate = true;
-      return texture;
-    }
-  );
+  // AssetStore textures are shared/cached; UV mirroring avoids mutating or
+  // cloning the shared image.
+  const traceTexs = loadedTraceTexs.length ? loadedTraceTexs : [getFallbackGlowTexture()];
   const tex = traceTexs[0];
   let lastTraceFrame = 0;
   const blendCfg = getBlending(info.db, info.ab, info.sb);
@@ -693,14 +683,14 @@ async function buildSingleEffect(
     for (let s = 0; s < segs; s++) {
       const u = 0.01 + (s / (segs - 1)) * 0.98;
       const vertex = vBase + s * 3;
-      // Flip the texture vertically while keeping mirrored copies symmetric:
-      // the centerline uses one edge and both outer edges use the other.
+      // One copy maps outer-edge -> centerline; the mirrored copy maps
+      // centerline -> outer-edge. The center joins the same texture edge.
       uvs[vertex * 2] = u;
-      uvs[vertex * 2 + 1] = 0.99;
+      uvs[vertex * 2 + 1] = 0.01;
       uvs[(vertex + 1) * 2] = u;
-      uvs[(vertex + 1) * 2 + 1] = 0.01;
+      uvs[(vertex + 1) * 2 + 1] = 0.99;
       uvs[(vertex + 2) * 2] = u;
-      uvs[(vertex + 2) * 2 + 1] = 0.99;
+      uvs[(vertex + 2) * 2 + 1] = 0.01;
       if (s < segs - 1) {
         const left0 = vertex;
         const center0 = vertex + 1;
@@ -819,7 +809,6 @@ async function buildSingleEffect(
     dispose: () => {
       geom.dispose();
       mat.dispose();
-      for (const texture of traceTexs) texture.dispose();
     },
   };
   return {
