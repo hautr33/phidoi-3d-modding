@@ -5,6 +5,7 @@ import { AssetStore, LoadedArchiveData, LocalDirHandle, StoreMode } from './engi
 import { idbDelete, idbGet, idbSet } from './engine/idbCache';
 import {
   ActiveEffectHandle,
+  buildCustomEffectComposition,
   buildEffectsForBodyCondition,
   disposeObject3D,
   EffectMaterial,
@@ -24,6 +25,9 @@ import { SoundEngine } from './engine/soundEngine';
 import {
   BodyConditionInfo,
   CatalogEntry,
+  CustomEffectDraft,
+  CustomEffectInfo,
+  CustomEffectTemplate,
   ObjectEffectLink,
   TextureSlotInfo,
 } from './types/assets';
@@ -64,6 +68,15 @@ export function App() {
   const [bodyConditions, setBodyConditions] = useState<BodyConditionInfo[]>([]);
   const [activeBcIndex, setActiveBcIndex] = useState<number>(0);
   const [effectHandles, setEffectHandles] = useState<ActiveEffectHandle[]>([]);
+  const [customEffectComponents, setCustomEffectComponents] = useState<CustomEffectDraft[]>([]);
+  const [customEffectGroup, setCustomEffectGroup] = useState<THREE.Group | null>(null);
+  const [customEffectHandles, setCustomEffectHandles] = useState<ActiveEffectHandle[]>([]);
+  const [customEffectLoading, setCustomEffectLoading] = useState(false);
+  const [customEffectDirty, setCustomEffectDirty] = useState(false);
+  const [customEffectError, setCustomEffectError] = useState<string | null>(null);
+  const customEffectHandlesRef = useRef<ActiveEffectHandle[]>([]);
+  const customEffectBuildSeqRef = useRef(0);
+  const customEffectSeqRef = useRef(0);
 
   // Sound
   const soundEngineRef = useRef(new SoundEngine());
@@ -95,6 +108,23 @@ export function App() {
   const modelGroupRef = useRef<THREE.Group | null>(null);
   const loadSeqRef = useRef(0);
   const effectHandlesRef = useRef<ActiveEffectHandle[]>([]);
+
+  const customEffectTemplates = useMemo<CustomEffectTemplate[]>(() => {
+    const store = storeRef.current;
+    return Object.entries(store.effectInfo)
+      .filter(([, info]) => {
+        if (info.t === 0) {
+          const stem = info.obj.replace(/\.obj$/i, '').trim().toLowerCase();
+          return (
+            stem.length > 0 &&
+            (store.hasArchive(`eff:${stem}`) || store.hasArchive(`obj:${stem}`))
+          );
+        }
+        return (info.t === 2 || info.t === 3) && info.tx.some(Boolean);
+      })
+      .map(([id, info]) => ({ id, info: info as CustomEffectInfo }))
+      .sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
+  }, [catalog, storeMode]);
 
   const disposeCurrentModel = () => {
     if (modelGroupRef.current) {
@@ -500,6 +530,9 @@ export function App() {
       cancelled = true;
       disposeCurrentModel();
       disposeCurrentEffects();
+      customEffectBuildSeqRef.current += 1;
+      for (const handle of customEffectHandlesRef.current) handle.dispose();
+      customEffectHandlesRef.current = [];
       disposeMountedWeapon();
     };
   }, [pickInitialItem, openLocalDirectoryHandle, disposeMountedWeapon]);
@@ -652,6 +685,104 @@ export function App() {
         return h;
       })
     );
+  };
+
+  const handleAddCustomEffect = (templateId: string) => {
+    const template = customEffectTemplates.find((item) => item.id === templateId);
+    if (!template) return;
+    customEffectSeqRef.current += 1;
+    const component: CustomEffectDraft = {
+      id: `custom-${Date.now()}-${customEffectSeqRef.current}`,
+      templateId: template.id,
+      info: JSON.parse(JSON.stringify(template.info)) as CustomEffectInfo,
+      position: [0, 0, 0],
+      target: [0, 0, 1],
+      scale: 1,
+    };
+    setCustomEffectComponents((prev) => [...prev, component]);
+    setCustomEffectDirty(true);
+    setCustomEffectError(null);
+  };
+
+  const handleUpdateCustomEffect = (component: CustomEffectDraft) => {
+    setCustomEffectComponents((prev) =>
+      prev.map((item) => (item.id === component.id ? component : item))
+    );
+    setCustomEffectDirty(true);
+  };
+
+  const handleChangeCustomEffectTemplate = (componentId: string, templateId: string) => {
+    const template = customEffectTemplates.find((item) => item.id === templateId);
+    if (!template) return;
+    setCustomEffectComponents((prev) =>
+      prev.map((component) =>
+        component.id === componentId
+          ? {
+              ...component,
+              templateId,
+              info: JSON.parse(JSON.stringify(template.info)) as CustomEffectInfo,
+            }
+          : component
+      )
+    );
+    setCustomEffectDirty(true);
+  };
+
+  const handleRemoveCustomEffect = (componentId: string) => {
+    setCustomEffectComponents((prev) => prev.filter((component) => component.id !== componentId));
+    setCustomEffectDirty(true);
+  };
+
+  const handlePreviewCustomEffect = async () => {
+    const buildSeq = ++customEffectBuildSeqRef.current;
+    for (const handle of customEffectHandlesRef.current) handle.dispose();
+    customEffectHandlesRef.current = [];
+    setCustomEffectHandles([]);
+    setCustomEffectGroup(null);
+    setCustomEffectError(null);
+
+    if (customEffectComponents.length === 0) {
+      setCustomEffectDirty(false);
+      return;
+    }
+
+    setCustomEffectLoading(true);
+    const root = new THREE.Group();
+    root.name = 'CustomEffectComposition';
+    try {
+      const bundle = await buildCustomEffectComposition(
+        storeRef.current,
+        customEffectComponents,
+        root
+      );
+      if (buildSeq !== customEffectBuildSeqRef.current) {
+        for (const handle of bundle.handles) handle.dispose();
+        return;
+      }
+      customEffectHandlesRef.current = bundle.handles;
+      setCustomEffectHandles(bundle.handles);
+      setCustomEffectGroup(root);
+      setCustomEffectDirty(false);
+      for (const [key, archive] of bundle.effectArchives) {
+        allArchivesRef.current.set(key, archive);
+      }
+    } catch (err) {
+      setCustomEffectError(`Không thể tạo preview: ${(err as Error).message}`);
+    } finally {
+      if (buildSeq === customEffectBuildSeqRef.current) setCustomEffectLoading(false);
+    }
+  };
+
+  const handleClearCustomEffect = () => {
+    customEffectBuildSeqRef.current += 1;
+    for (const handle of customEffectHandlesRef.current) handle.dispose();
+    customEffectHandlesRef.current = [];
+    setCustomEffectHandles([]);
+    setCustomEffectGroup(null);
+    setCustomEffectComponents([]);
+    setCustomEffectDirty(false);
+    setCustomEffectError(null);
+    setCustomEffectLoading(false);
   };
 
   const handleChangeEffectColor = (uid: string, hex: string) => {
@@ -1124,10 +1255,12 @@ export function App() {
             ref={viewportRef}
             modelGroup={modelGroup}
             effectGroup={effectGroup}
+            customEffectGroup={customEffectGroup}
             mixer={mixer}
             mainAction={mainAction}
             animRange={animRange}
             effectHandles={effectHandles}
+            customEffectHandles={customEffectHandles}
             title={selected?.t ?? 'PhiDoiLegend'}
             modelId={selected?.id ?? ''}
             activeBodyConditionName={bodyConditions[activeBcIndex]?.n ?? null}
@@ -1157,6 +1290,16 @@ export function App() {
             onChangeEffectColor={handleChangeEffectColor}
             onChangeEffectAlpha={handleChangeEffectAlpha}
             onResetEffectColor={handleResetEffectColor}
+            customEffectTemplates={customEffectTemplates}
+            customEffectComponents={customEffectComponents}
+            customEffectLoading={customEffectLoading}
+            customEffectDirty={customEffectDirty}
+            customEffectError={customEffectError}
+            onAddCustomEffect={handleAddCustomEffect}
+            onUpdateCustomEffect={handleUpdateCustomEffect}
+            onRemoveCustomEffect={handleRemoveCustomEffect}
+            onPreviewCustomEffect={() => void handlePreviewCustomEffect()}
+            onClearCustomEffect={handleClearCustomEffect}
             onPlaySound={(wav) => void playSoundName(wav)}
             weaponHardpoints={weaponHardpoints}
             weaponCatalog={weaponCatalog}

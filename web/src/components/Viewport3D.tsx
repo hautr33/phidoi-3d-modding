@@ -36,10 +36,12 @@ export interface AnimRange {
 interface Viewport3DProps {
   modelGroup: THREE.Group | null;
   effectGroup: THREE.Group | null;
+  customEffectGroup: THREE.Group | null;
   mixer: THREE.AnimationMixer | null;
   mainAction: THREE.AnimationAction | null;
   animRange: AnimRange | null;
   effectHandles: ActiveEffectHandle[];
+  customEffectHandles: ActiveEffectHandle[];
   title: string;
   modelId: string;
   activeBodyConditionName: string | null;
@@ -84,10 +86,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
     {
       modelGroup,
       effectGroup,
+      customEffectGroup,
       mixer,
       mainAction,
       animRange,
       effectHandles,
+      customEffectHandles,
       title,
       modelId,
       activeBodyConditionName,
@@ -135,9 +139,14 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
     const animClockRef = useRef(0);
     const lastFitModelIdRef = useRef<string>('');
-    const prevGroupsRef = useRef<{ m: THREE.Group | null; e: THREE.Group | null }>({
+    const prevGroupsRef = useRef<{
+      m: THREE.Group | null;
+      e: THREE.Group | null;
+      c: THREE.Group | null;
+    }>({
       m: null,
       e: null,
+      c: null,
     });
     const keysPressedRef = useRef<Set<string>>(new Set());
     const stateRef = useRef({
@@ -149,6 +158,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       mainAction,
       animRange,
       effectHandles,
+      customEffectHandles,
       firePhase,
       fireProgress,
       mountedWeaponGroup,
@@ -165,6 +175,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       mainAction,
       animRange,
       effectHandles,
+      customEffectHandles,
       firePhase,
       fireProgress,
       mountedWeaponGroup,
@@ -373,6 +384,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             h.update(dt, totalTime, windSpeed);
           }
         }
+        for (const h of st.customEffectHandles) {
+          h.group.visible = h.visible;
+          if (h.visible && dt > 0) h.update(dt, totalTime, windSpeed);
+        }
 
         if (st.mountedWeaponGroup) {
           if (st.mountedFirePhase === 'bullet') {
@@ -440,7 +455,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       };
     }, []);
 
-    // Attach current modelGroup, effectGroup, and mountedWeaponGroup to stage
+    // Attach current modelGroup, built-in effects, custom effects and mounted weapon to stage
     // Reset camera angle & zoom ONLY when switching to a different modelId after its groups load
     useEffect(() => {
       const stage = rootStageRef.current;
@@ -448,22 +463,28 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       stage.clear();
       if (modelGroup) stage.add(modelGroup);
       if (effectGroup) stage.add(effectGroup);
+      if (customEffectGroup) stage.add(customEffectGroup);
       if (mountedWeaponGroup) stage.add(mountedWeaponGroup);
 
       const groupUpdated =
-        modelGroup !== prevGroupsRef.current.m || effectGroup !== prevGroupsRef.current.e;
-      prevGroupsRef.current = { m: modelGroup, e: effectGroup };
+        modelGroup !== prevGroupsRef.current.m ||
+        effectGroup !== prevGroupsRef.current.e ||
+        customEffectGroup !== prevGroupsRef.current.c;
+      const customGroupChanged = customEffectGroup !== prevGroupsRef.current.c;
+      prevGroupsRef.current = { m: modelGroup, e: effectGroup, c: customEffectGroup };
 
-      if (
+      if (customGroupChanged && customEffectGroup) {
+        fitCamera();
+      } else if (
         modelId &&
         modelId !== lastFitModelIdRef.current &&
         groupUpdated &&
-        (modelGroup || effectGroup || mountedWeaponGroup)
+        (modelGroup || effectGroup || customEffectGroup || mountedWeaponGroup)
       ) {
         lastFitModelIdRef.current = modelId;
         fitCamera();
       }
-    }, [modelId, modelGroup, effectGroup, mountedWeaponGroup]);
+    }, [modelId, modelGroup, effectGroup, customEffectGroup, mountedWeaponGroup]);
 
     // Sync bloom strength
     useEffect(() => {

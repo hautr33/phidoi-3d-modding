@@ -218,23 +218,24 @@ body,
 
 .tab-bar {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   border-bottom: 1px solid var(--border);
   background: #090e1b;
 }
 .tab-btn {
-  padding: 10px 6px;
+  padding: 9px 2px;
   border: none;
   background: transparent;
   color: var(--text-dim);
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 600;
   cursor: pointer;
   border-bottom: 2px solid transparent;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 4px;
+  white-space: nowrap;
 }
 .tab-btn:hover {
   color: var(--text-main);

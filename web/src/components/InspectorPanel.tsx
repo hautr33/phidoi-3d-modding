@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Download,
   Eye,
@@ -7,16 +7,22 @@ import {
   Info,
   Layers,
   Palette,
+  Plus,
   Rocket,
   RotateCcw,
   Sliders,
   Sparkles,
+  Trash2,
   Upload,
   Volume2,
 } from 'lucide-react';
 import {
   BodyConditionInfo,
   CatalogEntry,
+  CustomEffectDraft,
+  CustomEffectInfo,
+  CustomEffectKind,
+  CustomEffectTemplate,
   LinkedItemMeta,
   ObjectEffectLink,
   TextureSlotInfo,
@@ -35,6 +41,16 @@ interface InspectorPanelProps {
   onChangeEffectColor: (uid: string, hex: string) => void;
   onChangeEffectAlpha: (uid: string, alpha: number) => void;
   onResetEffectColor: (uid: string) => void;
+  customEffectTemplates: CustomEffectTemplate[];
+  customEffectComponents: CustomEffectDraft[];
+  customEffectLoading: boolean;
+  customEffectDirty: boolean;
+  customEffectError: string | null;
+  onAddCustomEffect: (templateId: string) => void;
+  onUpdateCustomEffect: (component: CustomEffectDraft) => void;
+  onRemoveCustomEffect: (componentId: string) => void;
+  onPreviewCustomEffect: () => void;
+  onClearCustomEffect: () => void;
   onPlaySound: (wavName: string) => void;
   weaponHardpoints: ObjectEffectLink[];
   weaponCatalog: CatalogEntry[];
@@ -59,7 +75,7 @@ interface InspectorPanelProps {
   hasRawX: boolean;
 }
 
-type InspectorTab = 'effects' | 'skin' | 'info';
+type InspectorTab = 'effects' | 'custom' | 'skin' | 'info';
 
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   selected,
@@ -72,6 +88,16 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onChangeEffectColor,
   onChangeEffectAlpha,
   onResetEffectColor,
+  customEffectTemplates,
+  customEffectComponents,
+  customEffectLoading,
+  customEffectDirty,
+  customEffectError,
+  onAddCustomEffect,
+  onUpdateCustomEffect,
+  onRemoveCustomEffect,
+  onPreviewCustomEffect,
+  onClearCustomEffect,
   onPlaySound,
   weaponHardpoints,
   weaponCatalog,
@@ -104,8 +130,26 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     bright: 100,
   });
   const [weaponSearch, setWeaponSearch] = useState('');
+  const [customKind, setCustomKind] = useState<CustomEffectKind>(0);
+  const [customTemplateSearch, setCustomTemplateSearch] = useState('');
+  const [customTemplateId, setCustomTemplateId] = useState('');
 
   const activeBc = bodyConditions[activeBcIndex] ?? null;
+  const customTemplatesForKind = useMemo(
+    () => customEffectTemplates.filter((template) => template.info.t === customKind),
+    [customEffectTemplates, customKind]
+  );
+  const filteredCustomTemplates = useMemo(() => {
+    const query = customTemplateSearch.trim().toLowerCase();
+    return customTemplatesForKind
+      .filter((template) => !query || template.id.toLowerCase().includes(query))
+      .slice(0, 100);
+  }, [customTemplatesForKind, customTemplateSearch]);
+  const selectedCustomTemplateId = filteredCustomTemplates.some(
+    (template) => template.id === customTemplateId
+  )
+    ? customTemplateId
+    : filteredCustomTemplates[0]?.id ?? '';
 
   // Unique exportable archives represented by textureSlots
   const exportableArchives = Array.from(
@@ -131,6 +175,47 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     return 'badge-slate';
   };
 
+  const patchCustomInfo = (component: CustomEffectDraft, patch: Record<string, unknown>) => {
+    onUpdateCustomEffect({
+      ...component,
+      info: { ...component.info, ...patch } as CustomEffectInfo,
+    });
+  };
+
+  const patchCustomVector = (
+    component: CustomEffectDraft,
+    key: 'position' | 'target',
+    axis: 0 | 1 | 2,
+    value: number
+  ) => {
+    const vector = [...component[key]] as [number, number, number];
+    vector[axis] = value;
+    onUpdateCustomEffect({ ...component, [key]: vector });
+  };
+
+  const customNumber = (
+    label: string,
+    value: number,
+    onChange: (value: number) => void,
+    step = 0.1,
+    min?: number,
+    max?: number
+  ) => (
+    <label style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0, fontSize: 10, color: 'var(--text-dim)' }}>
+      <span>{label}</span>
+      <input
+        className="input"
+        type="number"
+        value={Number.isFinite(value) ? value : 0}
+        step={step}
+        min={min}
+        max={max}
+        onChange={(e) => onChange(Number(e.target.value))}
+        style={{ padding: '4px 6px', fontSize: 11, minWidth: 0 }}
+      />
+    </label>
+  );
+
   return (
     <aside className="inspector">
       <div className="tab-bar">
@@ -139,6 +224,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           onClick={() => setTab('effects')}
         >
           <Sparkles size={13} /> Hiệu ứng ({effectHandles.length})
+        </button>
+        <button
+          className={`tab-btn ${tab === 'custom' ? 'active' : ''}`}
+          onClick={() => setTab('custom')}
+          title="Custom Effect Composer"
+        >
+          <Layers size={13} /> Tự tạo
         </button>
         <button
           className={`tab-btn ${tab === 'skin' ? 'active' : ''}`}
@@ -154,7 +246,211 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         </button>
       </div>
 
-      {!selected ? (
+      {tab === 'custom' ? (
+        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <strong style={{ fontSize: 12 }}>Custom Effect</strong>
+              <span className="badge badge-slate">{customEffectComponents.length} thành phần</span>
+            </div>
+            <div style={{ color: 'var(--text-dim)', fontSize: 10, lineHeight: 1.45 }}>
+              Chọn một .eff mẫu, thêm Object / Trace / Particle, chỉnh vị trí và thông số; sau đó cập nhật preview để ghép chúng trong viewport.
+            </div>
+            <select
+              className="input"
+              value={customKind}
+              onChange={(e) => {
+                setCustomKind(Number(e.target.value) as CustomEffectKind);
+                setCustomTemplateId('');
+              }}
+            >
+              <option value={0}>Object — mesh 3D</option>
+              <option value={3}>Trace — dải texture</option>
+              <option value={2}>Particle — hệ hạt</option>
+            </select>
+            <input
+              className="input"
+              value={customTemplateSearch}
+              onChange={(e) => setCustomTemplateSearch(e.target.value)}
+              placeholder="Tìm ID .eff mẫu..."
+              style={{ padding: '6px 8px', fontSize: 11 }}
+            />
+            <select
+              className="input"
+              value={selectedCustomTemplateId}
+              onChange={(e) => setCustomTemplateId(e.target.value)}
+              disabled={filteredCustomTemplates.length === 0}
+              style={{ padding: '6px 8px', fontSize: 11 }}
+            >
+              {filteredCustomTemplates.length === 0 ? (
+                <option value="">Không tìm thấy mẫu phù hợp</option>
+              ) : (
+                filteredCustomTemplates.map((template) => (
+                  <option key={template.id} value={template.id}>
+                    {template.id}.eff
+                  </option>
+                ))
+              )}
+            </select>
+            <button
+              className="btn btn-primary"
+              disabled={!selectedCustomTemplateId}
+              onClick={() => onAddCustomEffect(selectedCustomTemplateId)}
+            >
+              <Plus size={13} /> Thêm {customKind === 0 ? 'Object' : customKind === 3 ? 'Trace' : 'Particle'}
+            </button>
+          </div>
+
+          {customEffectComponents.map((component, index) => {
+            const info = component.info;
+            const kindLabel = info.t === 0 ? 'Object' : info.t === 3 ? 'Trace' : 'Particle';
+            const setPosition = (axis: 0 | 1 | 2, value: number) =>
+              patchCustomVector(component, 'position', axis, value);
+            const setTarget = (axis: 0 | 1 | 2, value: number) =>
+              patchCustomVector(component, 'target', axis, value);
+
+            return (
+              <div key={component.id} className="card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                    <span className={`badge ${effectTypeBadge(kindLabel === 'Object' ? 'ObjectAni' : kindLabel === 'Trace' ? 'Trace' : 'Particle')}`}>
+                      {index + 1}. {kindLabel}
+                    </span>
+                    <code style={{ fontSize: 10, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      {component.templateId}.eff
+                    </code>
+                  </div>
+                  <button
+                    className="btn btn-sm"
+                    onClick={() => onRemoveCustomEffect(component.id)}
+                    title="Xóa thành phần này"
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                </div>
+
+                <div style={{ fontSize: 10, color: 'var(--text-dim)' }}>
+                  Vị trí tương đối (X, Y, Z)
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 5 }}>
+                  {(['X', 'Y', 'Z'] as const).map((axis, axisIndex) =>
+                    customNumber(
+                      axis,
+                      component.position[axisIndex],
+                      (value) => setPosition(axisIndex as 0 | 1 | 2, value),
+                      0.1
+                    )
+                  )}
+                </div>
+                <div style={{ fontSize: 10, color: 'var(--text-dim)' }}>
+                  Hướng effect (X, Y, Z)
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 5 }}>
+                  {(['X', 'Y', 'Z'] as const).map((axis, axisIndex) =>
+                    customNumber(
+                      axis,
+                      component.target[axisIndex],
+                      (value) => setTarget(axisIndex as 0 | 1 | 2, value),
+                      0.1
+                    )
+                  )}
+                </div>
+
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 10, color: 'var(--text-dim)' }}>
+                  <span style={{ minWidth: 62 }}>Kích thước {Math.round(component.scale * 100)}%</span>
+                  <input
+                    type="range"
+                    min={0.1}
+                    max={5}
+                    step={0.1}
+                    value={component.scale}
+                    onChange={(e) =>
+                      onUpdateCustomEffect({ ...component, scale: Number(e.target.value) })
+                    }
+                    style={{ flex: 1 }}
+                  />
+                </label>
+
+                {info.t === 0 && (
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 6 }}>
+                    {customNumber('Tỷ lệ mesh', info.sc, (sc) => patchCustomInfo(component, { sc }), 0.05, 0.01, 100)}
+                    {customNumber('Tốc độ object', info.ov, (ov) => patchCustomInfo(component, { ov }), 0.1, -100, 100)}
+                    {customNumber('Tốc độ texture', info.tv, (tv) => patchCustomInfo(component, { tv }), 0.1, -100, 100)}
+                    {customNumber('Nhịp đổi màu', info.ct, (ct) => patchCustomInfo(component, { ct }), 0.01, 0, 100)}
+                  </div>
+                )}
+
+                {info.t === 3 && (
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 6 }}>
+                    {customNumber('Số vệt', info.nt, (nt) => patchCustomInfo(component, { nt: Math.round(nt) }), 1, 2, 256)}
+                    {customNumber('Nhịp tạo', info.ct, (ct) => patchCustomInfo(component, { ct }), 0.01, 0.01, 10)}
+                    {customNumber('Nửa bề rộng', info.hs, (hs) => patchCustomInfo(component, { hs }), 0.1, 0.01, 100)}
+                    {customNumber('Số mặt cắt', info.nc, (nc) => patchCustomInfo(component, { nc: Math.round(nc) }), 1, 1, 8)}
+                    {customNumber('Số texture', info.tn, (tn) => patchCustomInfo(component, { tn: Math.round(tn) }), 1, 1, 20)}
+                    {customNumber('Thời gian đổi texture', info.ta, (ta) => patchCustomInfo(component, { ta }), 0.01, 0, 10)}
+                  </div>
+                )}
+
+                {info.t === 2 && (
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 6 }}>
+                    {customNumber('Số particle', info.cnt, (cnt) => patchCustomInfo(component, { cnt: Math.round(cnt) }), 1, 1, 2000)}
+                    {customNumber('Nhịp tạo', info.tk, (tk) => patchCustomInfo(component, { tk }), 0.01, 0.01, 10)}
+                    {customNumber('Thời gian phát', info.et, (et) => patchCustomInfo(component, { et }), 0.01, 0, 100)}
+                    {customNumber('Tuổi phát', info.el, (el) => patchCustomInfo(component, { el }), 0.05, 0, 100)}
+                    {customNumber('Tuổi particle', info.pl, (pl) => patchCustomInfo(component, { pl }), 0.05, 0.01, 100)}
+                    {customNumber('Kích thước particle', info.sz, (sz) => patchCustomInfo(component, { sz }), 0.05, 0.01, 100)}
+                    {customNumber('Vận tốc', info.vl, (vl) => patchCustomInfo(component, { vl }), 0.1, -100, 100)}
+                    {customNumber('Độ tỏa', info.ar, (ar) => patchCustomInfo(component, { ar }), 0.1, 0, 100)}
+                    {customNumber('Trọng lực', info.gr, (gr) => patchCustomInfo(component, { gr }), 0.1, -100, 100)}
+                    {customNumber('Nhịp đổi màu', info.ct, (ct) => patchCustomInfo(component, { ct }), 0.01, 0, 100)}
+                  </div>
+                )}
+
+                <div style={{ fontSize: 10, color: 'var(--text-dim)', overflowWrap: 'anywhere' }}>
+                  {info.t === 0
+                    ? `Mesh: ${info.obj || 'none'}`
+                    : `Texture: ${info.tx.join(', ') || 'fallback'}`}
+                </div>
+              </div>
+            );
+          })}
+
+          {customEffectComponents.length === 0 && (
+            <div className="card" style={{ fontSize: 11, color: 'var(--text-dim)' }}>
+              Chưa có thành phần. Chọn kiểu và .eff mẫu ở trên rồi bấm “Thêm”.
+            </div>
+          )}
+
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button
+              className="btn btn-primary"
+              disabled={customEffectLoading || customEffectComponents.length === 0}
+              onClick={onPreviewCustomEffect}
+              style={{ flex: 1 }}
+            >
+              {customEffectLoading ? 'Đang dựng preview…' : `Cập nhật preview (${customEffectComponents.length})`}
+            </button>
+            <button
+              className="btn"
+              disabled={customEffectLoading}
+              onClick={onClearCustomEffect}
+              title="Xóa toàn bộ custom effect"
+            >
+              <Trash2 size={13} />
+            </button>
+          </div>
+          {customEffectDirty && (
+            <div style={{ fontSize: 10, color: '#fbbf24' }}>
+              Thông số đã đổi — bấm “Cập nhật preview” để áp dụng vào viewport.
+            </div>
+          )}
+          {customEffectError && (
+            <div className="card" style={{ color: '#fca5a5', fontSize: 11 }}>
+              {customEffectError}
+            </div>
+          )}
+        </div>
+      ) : !selected ? (
         <div style={{ padding: 20, color: 'var(--text-dim)', textAlign: 'center' }}>
           Chọn một model ở danh sách bên trái để xem hiệu ứng và mod skin.
         </div>

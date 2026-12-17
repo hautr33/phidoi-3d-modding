@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {
   BodyConditionInfo,
+  CustomEffectDraft,
   EffectInfoEntry,
   ObjectEffectLink,
   TextureSlotInfo,
@@ -218,10 +219,11 @@ async function buildSingleEffect(
   bcName: string,
   link: ObjectEffectLink,
   idx: number,
-  depth = 0
+  depth = 0,
+  infoOverride?: EffectInfoEntry
 ): Promise<SingleEffectResult> {
   const effKey = link.n.replace(/\.eff$/i, '').trim();
-  const info = store.effectInfo[effKey] ?? null;
+  const info = infoOverride ?? store.effectInfo[effKey] ?? null;
   const uid = `${bcName}:${idx}:${effKey}`;
   const effGroup = new THREE.Group();
   effGroup.name = `eff_${uid}`;
@@ -894,6 +896,56 @@ export async function buildEffectsForBodyCondition(
       }
     }
   }
+
+  return { handles, effectTexSlots, effectMaterialsBySlot, effectArchives };
+}
+
+export async function buildCustomEffectComposition(
+  store: AssetStore,
+  components: CustomEffectDraft[],
+  parentGroup: THREE.Group
+): Promise<LoadedEffectsBundle> {
+  const results = await Promise.all(
+    components.map((component, idx) =>
+      buildSingleEffect(
+        store,
+        `custom:${component.id}`,
+        {
+          t: component.info.t,
+          n: `${component.templateId}.eff`,
+          p: component.position,
+          tg: component.target,
+          up: [0, 1, 0],
+        },
+        idx,
+        0,
+        component.info
+      )
+    )
+  );
+
+  const handles: ActiveEffectHandle[] = [];
+  const effectTexSlots: TextureSlotInfo[] = [];
+  const effectMaterialsBySlot = new Map<string, EffectMaterial[]>();
+  const effectArchives = new Map<string, LoadedArchiveData>();
+
+  results.forEach((result, idx) => {
+    parentGroup.add(result.handle.group);
+    result.handle.setScale?.(components[idx].scale);
+    handles.push(result.handle);
+    if (result.archive) effectArchives.set(result.archive.key, result.archive.data);
+    for (const [slotKey, materials] of result.materialsBySlot) {
+      effectMaterialsBySlot.set(slotKey, [
+        ...(effectMaterialsBySlot.get(slotKey) ?? []),
+        ...materials,
+      ]);
+    }
+    for (const slot of result.texSlots) {
+      if (!effectTexSlots.some((existing) => existing.slotKey === slot.slotKey)) {
+        effectTexSlots.push(slot);
+      }
+    }
+  });
 
   return { handles, effectTexSlots, effectMaterialsBySlot, effectArchives };
 }

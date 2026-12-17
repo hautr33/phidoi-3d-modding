@@ -146,6 +146,23 @@ export interface TraceAniEffect {
   tx: string[];
 }
 
+export type CustomEffectInfo = ObjectAniEffect | ParticleSystemEffect | TraceAniEffect;
+export type CustomEffectKind = 0 | 2 | 3;
+
+export interface CustomEffectTemplate {
+  id: string;
+  info: CustomEffectInfo;
+}
+
+export interface CustomEffectDraft {
+  id: string;
+  templateId: string;
+  info: CustomEffectInfo;
+  position: [number, number, number];
+  target: [number, number, number];
+  scale: number;
+}
+
 export type EffectInfoEntry =
   | ObjectAniEffect
   | SpriteAniEffect
