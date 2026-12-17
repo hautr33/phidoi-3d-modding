@@ -12,6 +12,7 @@ Web-based 3D model, effect, and skin modding viewer for **Phi Đội / Ace Onlin
   - `ParticleSystem` (real-time particle emitters)
   - `TraceAni` (ribbon trails)
   - **Mô phỏng bắn (Fire → Bullet → Hit)** + **UnrealBloom** post-processing.
+- **Custom Effect Composer**: ghép nhiều mẫu `Object`, `Trace`, `Particle` trong cùng preview; chỉnh vị trí, hướng và thông số từng thành phần trực tiếp trong viewport.
 - **Live Skin Modding Studio**:
   - Tải texture gốc (`.png`) và lưới **UV Map wireframe** (`1024×1024` `.png`) cho từng material slot (kể cả mesh hiệu ứng 3D).
   - Kéo thả / upload ảnh skin mới (`.png`, `.jpg`, `.webp`, `.tga`) hoặc chỉnh nhanh Hue / Saturation / Brightness để xem trực tiếp trên model 3D kèm hiệu ứng.
