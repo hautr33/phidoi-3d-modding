@@ -78,6 +78,7 @@ export interface ObjectInfoEntry {
 
 export interface ObjectAniEffect {
   t: 0;
+  name?: string;
   obj: string;
   sc: number;
   ov: number;
@@ -94,6 +95,7 @@ export interface ObjectAniEffect {
 
 export interface SpriteAniEffect {
   t: 1;
+  name?: string;
   sz: number;
   tk: number;
   ct: number;
@@ -108,6 +110,7 @@ export interface SpriteAniEffect {
 
 export interface ParticleSystemEffect {
   t: 2;
+  name?: string;
   cnt: number;
   sb: number;
   db: number;
@@ -127,6 +130,7 @@ export interface ParticleSystemEffect {
 
 export interface TraceAniEffect {
   t: 3;
+  name?: string;
   /** Number of history samples retained in the trail */
   nt: number;
   /** Trail sample creation interval in seconds */

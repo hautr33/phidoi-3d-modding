@@ -159,6 +159,7 @@ def parse_effectinfo(path: Path) -> dict[str, Any]:
         _ver, _sub, e_type = struct.unpack_from("<3I", p, 0)
         if e_type == 0 and len(p) >= 124:
             # ObjectAniData
+            effect_name = decode_cstr(p[12:32])
             obj_file = decode_cstr(p[32:52])
             (scale,) = struct.unpack_from("<f", p, 52)
             obj_vel, tex_vel, col_time = struct.unpack_from("<3f", p, 60)
@@ -168,6 +169,7 @@ def parse_effectinfo(path: Path) -> dict[str, Any]:
             zbuf, loop, src_blend, dst_blend = struct.unpack_from("<4I", p, 108)
             result[eff_id] = {
                 "t": 0,
+                "name": effect_name,
                 "obj": obj_file,
                 "sc": round(scale, 4) if 0.0001 < abs(scale) < 10000 else 1.0,
                 "ov": round(obj_vel, 4),
@@ -183,6 +185,7 @@ def parse_effectinfo(path: Path) -> dict[str, Any]:
             }
         elif e_type == 1 and len(p) >= 120:
             # SpriteAniData
+            effect_name = decode_cstr(p[12:32])
             size, tick, col_time = struct.unpack_from("<3f", p, 36)
             (alpha_blend,) = struct.unpack_from("<i", p, 48)
             color = [round(x, 4) for x in struct.unpack_from("<4f", p, 52)]
@@ -192,6 +195,7 @@ def parse_effectinfo(path: Path) -> dict[str, Any]:
             src_blend, dst_blend = struct.unpack_from("<2I", p, 112)
             result[eff_id] = {
                 "t": 1,
+                "name": effect_name,
                 "sz": round(size, 4),
                 "tk": round(tick, 4),
                 "ct": round(col_time, 4),
@@ -205,6 +209,7 @@ def parse_effectinfo(path: Path) -> dict[str, Any]:
             }
         elif e_type == 2 and len(p) >= 640:
             # ParticleSystemData
+            effect_name = decode_cstr(p[12:32])
             p_count, src_blend, dst_blend = struct.unpack_from("<3I", p, 44)
             (tick,) = struct.unpack_from("<f", p, 56)
             emit_time, emit_life, part_life = struct.unpack_from("<3f", p, 68)
@@ -219,6 +224,7 @@ def parse_effectinfo(path: Path) -> dict[str, Any]:
                     texs.append(tname)
             result[eff_id] = {
                 "t": 2,
+                "name": effect_name,
                 "cnt": int(p_count) if 0 < p_count <= 2000 else 10,
                 "sb": int(src_blend),
                 "db": int(dst_blend),
@@ -237,6 +243,7 @@ def parse_effectinfo(path: Path) -> dict[str, Any]:
             }
         elif e_type == 3 and len(p) >= 480:
             # TraceAniData
+            effect_name = decode_cstr(p[20:40])
             n_trace, create_t, half_sz, tex_num, tex_anim_time = struct.unpack_from(
                 "<IffIf", p, 40
             )
@@ -250,6 +257,7 @@ def parse_effectinfo(path: Path) -> dict[str, Any]:
                     texs.append(tname)
             result[eff_id] = {
                 "t": 3,
+                "name": effect_name,
                 "nt": int(n_trace),
                 "ct": round(create_t, 4),
                 "hs": round(half_sz, 4),

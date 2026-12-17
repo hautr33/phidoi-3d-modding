@@ -485,10 +485,11 @@ export class AssetStore {
   }
 
   private async fetchJsonCached<T>(idbKey: string, url: string): Promise<T> {
-    const cached = await idbGet<T>(`v2:${idbKey}`);
+    const cacheKey = `v3:${idbKey}`;
+    const cached = await idbGet<T>(cacheKey);
     if (cached !== undefined) return cached;
     const data = await this.fetchJson<T>(url);
-    void idbSet(`v2:${idbKey}`, data);
+    void idbSet(cacheKey, data);
     return data;
   }
 
@@ -943,6 +944,7 @@ export class AssetStore {
         const scale = dv.getFloat32(52, true);
         out[entry.name] = {
           t: 0,
+          name: decodeAscii(p, 12, 20),
           obj: decodeAscii(p, 32, 20),
           sc: Math.abs(scale) > 1e-4 && Math.abs(scale) < 1e4 ? scale : 1,
           ov: dv.getFloat32(60, true),
@@ -959,6 +961,7 @@ export class AssetStore {
       } else if (t === 1 && p.byteLength >= 120) {
         out[entry.name] = {
           t: 1,
+          name: decodeAscii(p, 12, 20),
           sz: dv.getFloat32(36, true),
           tk: dv.getFloat32(40, true),
           ct: dv.getFloat32(44, true),
@@ -979,6 +982,7 @@ export class AssetStore {
         }
         out[entry.name] = {
           t: 2,
+          name: decodeAscii(p, 12, 20),
           cnt: cnt > 0 && cnt <= 2000 ? cnt : 10,
           sb: dv.getUint32(48, true),
           db: dv.getUint32(52, true),
@@ -1005,6 +1009,7 @@ export class AssetStore {
         }
         out[entry.name] = {
           t: 3,
+          name: decodeAscii(p, 20, 20),
           nt: dv.getUint32(40, true),
           ct: dv.getFloat32(44, true),
           hs: dv.getFloat32(48, true),

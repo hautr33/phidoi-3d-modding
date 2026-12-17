@@ -139,6 +139,17 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     () => customEffectTemplates.filter((template) => template.info.t === customKind),
     [customEffectTemplates, customKind]
   );
+  const customTemplateLabel = (template: CustomEffectTemplate) => {
+    const name = template.info.name?.trim();
+    const asset = template.info.t === 0
+      ? template.info.obj
+      : template.info.tx.filter(Boolean).join(', ');
+    const detail =
+      name && name.toLowerCase() !== template.id.toLowerCase()
+        ? name
+        : asset.replace(/\.[^.]+$/, '');
+    return `${template.id}.eff${detail ? ` — ${detail}` : ''}`;
+  };
   const filteredCustomTemplates = useMemo(() => {
     const query = customTemplateSearch.trim().toLowerCase();
     return customTemplatesForKind
@@ -147,7 +158,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         const source = template.info.t === 0
           ? template.info.obj
           : template.info.tx.join(' ');
-        return `${template.id} ${source}`.toLowerCase().includes(query);
+        return `${template.id} ${template.info.name ?? ''} ${source}`.toLowerCase().includes(query);
       });
   }, [customTemplatesForKind, customTemplateSearch]);
   const selectedCustomTemplateId = filteredCustomTemplates.some(
@@ -295,7 +306,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               ) : (
                 filteredCustomTemplates.map((template) => (
                   <option key={template.id} value={template.id}>
-                    {template.id}.eff
+                    {customTemplateLabel(template)}
                   </option>
                 ))
               )}
@@ -312,6 +323,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           {customEffectComponents.map((component, index) => {
             const info = component.info;
             const kindLabel = info.t === 0 ? 'Object' : info.t === 3 ? 'Trace' : 'Particle';
+            const template = customEffectTemplates.find((item) => item.id === component.templateId);
             const setPosition = (axis: 0 | 1 | 2, value: number) =>
               patchCustomVector(component, 'position', axis, value);
             const setTarget = (axis: 0 | 1 | 2, value: number) =>
@@ -325,7 +337,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       {index + 1}. {kindLabel}
                     </span>
                     <code style={{ fontSize: 10, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                      {component.templateId}.eff
+                      {template ? customTemplateLabel(template) : `${component.templateId}.eff`}
                     </code>
                   </div>
                   <button
