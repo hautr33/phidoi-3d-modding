@@ -481,6 +481,89 @@ function xMatrixToThree(f: number[], start = 0): THREE.Matrix4 {
   return m;
 }
 
+function hasOpposingDuplicateFaces(positions: Float32Array): boolean {
+  if (positions.length < 18 || positions.length % 9 !== 0) return false;
+
+  const vertex = (offset: number) =>
+    new THREE.Vector3(positions[offset], positions[offset + 1], positions[offset + 2]);
+  const points: THREE.Vector3[] = [];
+  let planeNormal: THREE.Vector3 | null = null;
+  let positiveArea = 0;
+  let negativeArea = 0;
+
+  for (let offset = 0; offset < positions.length; offset += 9) {
+    const a = vertex(offset);
+    const b = vertex(offset + 3);
+    const c = vertex(offset + 6);
+    points.push(a, b, c);
+    const normal = new THREE.Vector3().subVectors(b, a).cross(new THREE.Vector3().subVectors(c, a));
+    if (normal.lengthSq() < 1e-10) return false;
+    if (!planeNormal) planeNormal = normal.clone().normalize();
+    const signedArea = normal.dot(planeNormal) * 0.5;
+    if (signedArea > 0) positiveArea += signedArea;
+    else negativeArea -= signedArea;
+  }
+
+  if (!planeNormal) return false;
+  const origin = points[0];
+  let maxExtent = 1;
+  for (const point of points) maxExtent = Math.max(maxExtent, point.distanceTo(origin));
+  const planeTolerance = 1e-4 * maxExtent;
+  if (points.some((point) => Math.abs(point.clone().sub(origin).dot(planeNormal!)) > planeTolerance)) {
+    return false;
+  }
+
+  const axis = Math.abs(planeNormal.x) < 0.8
+    ? new THREE.Vector3(1, 0, 0)
+    : new THREE.Vector3(0, 1, 0);
+  const basisU = new THREE.Vector3().crossVectors(planeNormal, axis).normalize();
+  const basisV = new THREE.Vector3().crossVectors(planeNormal, basisU).normalize();
+  const projected = Array.from(
+    new Map(
+      points.map((point) => {
+        const relative = point.clone().sub(origin);
+        const x = relative.dot(basisU);
+        const y = relative.dot(basisV);
+        return [`${x.toFixed(5)},${y.toFixed(5)}`, { x, y }] as const;
+      })
+    ).values()
+  ).sort((a, b) => a.x - b.x || a.y - b.y);
+  if (projected.length < 3) return false;
+
+  const cross2d = (o: typeof projected[number], a: typeof projected[number], b: typeof projected[number]) =>
+    (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const lower: typeof projected = [];
+  for (const point of projected) {
+    while (lower.length >= 2 && cross2d(lower[lower.length - 2], lower[lower.length - 1], point) <= 0) {
+      lower.pop();
+    }
+    lower.push(point);
+  }
+  const upper: typeof projected = [];
+  for (let i = projected.length - 1; i >= 0; i--) {
+    const point = projected[i];
+    while (upper.length >= 2 && cross2d(upper[upper.length - 2], upper[upper.length - 1], point) <= 0) {
+      upper.pop();
+    }
+    upper.push(point);
+  }
+  const hull = [...lower.slice(0, -1), ...upper.slice(0, -1)];
+  let hullArea = 0;
+  for (let i = 0; i < hull.length; i++) {
+    const current = hull[i];
+    const next = hull[(i + 1) % hull.length];
+    hullArea += current.x * next.y - next.x * current.y;
+  }
+  hullArea = Math.abs(hullArea) * 0.5;
+  const tolerance = Math.max(hullArea * 0.02, 1e-5);
+
+  return (
+    hullArea > 1e-5 &&
+    Math.abs(positiveArea - hullArea) <= tolerance &&
+    Math.abs(negativeArea - hullArea) <= tolerance
+  );
+}
+
 function normalizeTexStem(pathStr: string): string {
   const parts = pathStr.split(/[\\/]/);
   const base = parts[parts.length - 1] || '';
@@ -818,6 +901,10 @@ export function buildThreeFromX(
       geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
     } else {
       geometry.computeVertexNormals();
+    }
+    if (hasOpposingDuplicateFaces(positions)) {
+      geometry.userData.hasOpposingDuplicateFaces = true;
+      for (const material of materials) material.side = THREE.FrontSide;
     }
     if (skinIndices && skinWeights) {
       geometry.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIndices, 4));

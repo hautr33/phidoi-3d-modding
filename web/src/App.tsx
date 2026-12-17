@@ -337,7 +337,7 @@ export function App() {
                       opacity: alpha,
                       blending: blendCfg.blending,
                       depthWrite: false,
-                      side: THREE.DoubleSide,
+                      side: m.side,
                     });
                     basic.userData = { ...m.userData };
                     replacedMap.set(m, basic);

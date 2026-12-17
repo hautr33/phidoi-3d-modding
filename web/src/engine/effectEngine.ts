@@ -318,7 +318,7 @@ async function buildSingleEffect(
                 opacity: baseAlpha > 0.05 ? baseAlpha : 1,
                 blending: blendCfg.blending,
                 depthWrite: false,
-                side: THREE.DoubleSide,
+                side: m.side,
               });
               basic.userData = { ...m.userData };
               replacedMap.set(m, basic);
