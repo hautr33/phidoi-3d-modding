@@ -564,6 +564,72 @@ function hasOpposingDuplicateFaces(positions: Float32Array): boolean {
   );
 }
 
+// Keep the first winding of coplanar duplicate faces so animation can't reveal a mirrored back-face UV.
+function removeOpposingDuplicateFaces(geometry: THREE.BufferGeometry): void {
+  const position = geometry.getAttribute('position');
+  if (!position || position.count < 6 || position.count % 3 !== 0) return;
+
+  const getFaceNormal = (vertexStart: number) => {
+    const a = new THREE.Vector3().fromBufferAttribute(position, vertexStart);
+    const b = new THREE.Vector3().fromBufferAttribute(position, vertexStart + 1);
+    const c = new THREE.Vector3().fromBufferAttribute(position, vertexStart + 2);
+    return new THREE.Vector3().subVectors(b, a).cross(new THREE.Vector3().subVectors(c, a));
+  };
+
+  let referenceNormal: THREE.Vector3 | null = null;
+  for (let vertex = 0; vertex < position.count; vertex += 3) {
+    const normal = getFaceNormal(vertex);
+    if (normal.lengthSq() > 1e-10) {
+      referenceNormal = normal;
+      break;
+    }
+  }
+  if (!referenceNormal) return;
+
+  const sourceGroups = geometry.groups.length > 0
+    ? geometry.groups
+    : [{ start: 0, count: position.count, materialIndex: 0 }];
+  const keptVertices: number[] = [];
+  const keptGroups: { start: number; count: number; materialIndex: number }[] = [];
+
+  for (const group of sourceGroups) {
+    const groupStart = keptVertices.length;
+    const end = Math.min(group.start + group.count, position.count);
+    for (let vertex = group.start; vertex + 2 < end; vertex += 3) {
+      if (getFaceNormal(vertex).dot(referenceNormal) <= 0) continue;
+      keptVertices.push(vertex, vertex + 1, vertex + 2);
+    }
+    const count = keptVertices.length - groupStart;
+    if (count > 0) {
+      keptGroups.push({ start: groupStart, count, materialIndex: group.materialIndex ?? 0 });
+    }
+  }
+  if (keptVertices.length === position.count) return;
+
+  for (const [name, attribute] of Object.entries(geometry.attributes)) {
+    const source = attribute.array as ArrayLike<number>;
+    const values: number[] = [];
+    for (const vertex of keptVertices) {
+      const start = vertex * attribute.itemSize;
+      for (let component = 0; component < attribute.itemSize; component++) {
+        values.push(source[start + component]);
+      }
+    }
+    const array = attribute.array instanceof Uint16Array
+      ? new Uint16Array(values)
+      : new Float32Array(values);
+    geometry.setAttribute(
+      name,
+      new THREE.BufferAttribute(array, attribute.itemSize, attribute.normalized)
+    );
+  }
+
+  geometry.clearGroups();
+  for (const group of keptGroups) {
+    geometry.addGroup(group.start, group.count, group.materialIndex);
+  }
+}
+
 function normalizeTexStem(pathStr: string): string {
   const parts = pathStr.split(/[\\/]/);
   const base = parts[parts.length - 1] || '';
@@ -902,13 +968,14 @@ export function buildThreeFromX(
     } else {
       geometry.computeVertexNormals();
     }
-    if (hasOpposingDuplicateFaces(positions)) {
-      geometry.userData.hasOpposingDuplicateFaces = true;
-      for (const material of materials) material.side = THREE.FrontSide;
-    }
     if (skinIndices && skinWeights) {
       geometry.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIndices, 4));
       geometry.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWeights, 4));
+    }
+    if (hasOpposingDuplicateFaces(positions)) {
+      geometry.userData.hasOpposingDuplicateFaces = true;
+      removeOpposingDuplicateFaces(geometry);
+      for (const material of materials) material.side = THREE.FrontSide;
     }
 
     stats.meshes += 1;
