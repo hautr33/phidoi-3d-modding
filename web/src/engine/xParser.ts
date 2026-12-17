@@ -882,8 +882,8 @@ export function buildThreeFromX(
       const tex = texKey ? resolveTexture(texKey) : null;
       const emissiveMax = Math.max(...pm.emissive);
       const emissiveMin = Math.min(...pm.emissive);
-      const hasNeutralHighEmission =
-        emissiveMax >= 0.25 && emissiveMax - emissiveMin < 0.02;
+      const hasNeutralEmission =
+        emissiveMax >= 0.05 && emissiveMax - emissiveMin < 0.02;
 
       const mat = new THREE.MeshStandardMaterial({
         name: pm.name,
@@ -899,7 +899,7 @@ export function buildThreeFromX(
         emissive: new THREE.Color(pm.emissive[0], pm.emissive[1], pm.emissive[2]),
         // Some game materials store a neutral ambient tint as EmissiveColor.
         // Adding it over a diffuse map washes the texture toward white.
-        emissiveIntensity: tex && hasNeutralHighEmission ? 0.05 : 0.5,
+        emissiveIntensity: tex && hasNeutralEmission ? 0.05 : 0.5,
       });
 
       if (texKey) {
