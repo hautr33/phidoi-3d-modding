@@ -37,6 +37,7 @@ interface Viewport3DProps {
   modelGroup: THREE.Group | null;
   effectGroup: THREE.Group | null;
   customEffectGroup: THREE.Group | null;
+  customEffectMode: boolean;
   mixer: THREE.AnimationMixer | null;
   mainAction: THREE.AnimationAction | null;
   animRange: AnimRange | null;
@@ -87,6 +88,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       modelGroup,
       effectGroup,
       customEffectGroup,
+      customEffectMode,
       mixer,
       mainAction,
       animRange,
@@ -462,9 +464,15 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       if (!stage) return;
       stage.clear();
       if (modelGroup) stage.add(modelGroup);
-      if (effectGroup) stage.add(effectGroup);
+      if (effectGroup) {
+        effectGroup.visible = !customEffectMode;
+        stage.add(effectGroup);
+      }
       if (customEffectGroup) stage.add(customEffectGroup);
-      if (mountedWeaponGroup) stage.add(mountedWeaponGroup);
+      if (mountedWeaponGroup) {
+        mountedWeaponGroup.visible = !customEffectMode;
+        stage.add(mountedWeaponGroup);
+      }
 
       const groupUpdated =
         modelGroup !== prevGroupsRef.current.m ||
@@ -484,7 +492,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         lastFitModelIdRef.current = modelId;
         fitCamera();
       }
-    }, [modelId, modelGroup, effectGroup, customEffectGroup, mountedWeaponGroup]);
+    }, [modelId, modelGroup, effectGroup, customEffectGroup, customEffectMode, mountedWeaponGroup]);
 
     // Sync bloom strength
     useEffect(() => {

@@ -110,18 +110,8 @@ export function App() {
   const effectHandlesRef = useRef<ActiveEffectHandle[]>([]);
 
   const customEffectTemplates = useMemo<CustomEffectTemplate[]>(() => {
-    const store = storeRef.current;
-    return Object.entries(store.effectInfo)
-      .filter(([, info]) => {
-        if (info.t === 0) {
-          const stem = info.obj.replace(/\.obj$/i, '').trim().toLowerCase();
-          return (
-            stem.length > 0 &&
-            (store.hasArchive(`eff:${stem}`) || store.hasArchive(`obj:${stem}`))
-          );
-        }
-        return (info.t === 2 || info.t === 3) && info.tx.some(Boolean);
-      })
+    return Object.entries(storeRef.current.effectInfo)
+      .filter(([, info]) => info.t === 0 || info.t === 2 || info.t === 3)
       .map(([id, info]) => ({ id, info: info as CustomEffectInfo }))
       .sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
   }, [catalog, storeMode]);
@@ -1256,6 +1246,7 @@ export function App() {
             modelGroup={modelGroup}
             effectGroup={effectGroup}
             customEffectGroup={customEffectGroup}
+            customEffectMode={customEffectComponents.length > 0 || customEffectGroup !== null}
             mixer={mixer}
             mainAction={mainAction}
             animRange={animRange}

@@ -142,8 +142,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const filteredCustomTemplates = useMemo(() => {
     const query = customTemplateSearch.trim().toLowerCase();
     return customTemplatesForKind
-      .filter((template) => !query || template.id.toLowerCase().includes(query))
-      .slice(0, 100);
+      .filter((template) => {
+        if (!query) return true;
+        const source = template.info.t === 0
+          ? template.info.obj
+          : template.info.tx.join(' ');
+        return `${template.id} ${source}`.toLowerCase().includes(query);
+      });
   }, [customTemplatesForKind, customTemplateSearch]);
   const selectedCustomTemplateId = filteredCustomTemplates.some(
     (template) => template.id === customTemplateId
@@ -275,6 +280,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               placeholder="Tìm ID .eff mẫu..."
               style={{ padding: '6px 8px', fontSize: 11 }}
             />
+            <div style={{ fontSize: 10, color: 'var(--text-dim)' }}>
+              {filteredCustomTemplates.length.toLocaleString('vi-VN')} mẫu .eff phù hợp
+            </div>
             <select
               className="input"
               value={selectedCustomTemplateId}
